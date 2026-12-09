@@ -76,7 +76,7 @@ function waitFor(url, child) {
   })
 }
 
-async function startServices(onFailure) {
+async function startServices(onFailure, userData, isPackaged = false) {
   controlServer = net.createServer((socket) => {
     if (controlSocket) { socket.destroy(); return }
     controlSocket = socket
@@ -92,9 +92,23 @@ async function startServices(onFailure) {
   const backendPort = await availablePort()
   let frontendPort = await availablePort()
   while (frontendPort === backendPort) frontendPort = await availablePort()
-  const backend = launch("Backend", path.join(root, ".venv", "Scripts", "python.exe"), ["-m", "backend.desktop", "--port", String(backendPort), "--control-port", String(controlPort)], { cwd: root }, onFailure)
+  const backendExecutable = isPackaged
+    ? path.join(process.resourcesPath, "backend", "ocima-backend.exe")
+    : path.join(root, ".venv", "Scripts", "python.exe")
+  const backendArgs = isPackaged
+    ? ["--port", String(backendPort), "--control-port", String(controlPort)]
+    : ["-m", "backend.desktop", "--port", String(backendPort), "--control-port", String(controlPort)]
+  const backend = launch("Backend", backendExecutable, backendArgs, {
+    cwd: isPackaged ? userData : root,
+    env: {
+      ...process.env,
+      OCIMA_CONFIG_DIR: userData,
+      ...(isPackaged ? { OCIMA_FRONTEND_DIR: path.join(process.resourcesPath, "frontend") } : {}),
+    },
+  }, onFailure)
   await waitFor(`http://127.0.0.1:${backendPort}/api/health`, backend)
   if (shuttingDown) throw new Error("Avvio interrotto.")
+  if (isPackaged) return `http://127.0.0.1:${backendPort}`
   viteCache = fs.mkdtempSync(path.join(os.tmpdir(), "ocima-vite-"))
   const vite = launch("Frontend", process.execPath, [path.join(frontend, "node_modules", "vite", "bin", "vite.js"), "--host", "127.0.0.1", "--port", String(frontendPort), "--strictPort", "--bypass-lock"], {
     cwd: frontend,

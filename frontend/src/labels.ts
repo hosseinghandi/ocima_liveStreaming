@@ -1,4 +1,4 @@
-import type { CameraState } from "./types"
+import type { CameraState } from "@/types"
 
 export const stateLabels: Record<CameraState, string> = {
   stopped: "Ferma",

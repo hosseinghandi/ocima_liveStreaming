@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react"
 import { X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { StreamView } from "./StreamView"
-import type { Camera } from "./types"
+import type { Camera } from "@/types"
 
 export function CameraDialog({ camera, onClose }: { camera: Camera; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)

@@ -1,0 +1,7 @@
+fastapi
+numpy
+opencv-python-headless
+stapipy
+uvicorn>=0.35
+websockets>=13
+pyinstaller>=6.19

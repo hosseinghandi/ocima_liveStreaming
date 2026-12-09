@@ -1,4 +1,5 @@
 import argparse
+import multiprocessing
 import socket
 import threading
 
@@ -12,7 +13,10 @@ def main():
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--control-port", type=int, required=True)
     args = parser.parse_args()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.port))
+    server = uvicorn.Server(uvicorn.Config(
+        app, host="127.0.0.1", port=args.port, ws="websockets-sansio",
+        ws_per_message_deflate=False,
+    ))
     control = socket.create_connection(("127.0.0.1", args.control_port), timeout=10)
     control.settimeout(None)
 
@@ -29,4 +33,5 @@ def main():
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()
     main()

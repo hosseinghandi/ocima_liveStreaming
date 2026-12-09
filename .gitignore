@@ -5,3 +5,6 @@ __pycache__/
 frontend/dist/
 stapipy_manual/
 stapipy_samples/
+requirements.txt/
+update.txt/
+token.txt/

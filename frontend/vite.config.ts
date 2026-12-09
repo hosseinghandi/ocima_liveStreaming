@@ -7,5 +7,9 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   cacheDir: process.env.OCIMA_VITE_CACHE,
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "./src") } },
-  server: { proxy: { "/api": `http://127.0.0.1:${process.env.OCIMA_BACKEND_PORT || "5000"}` } },
+  server: {
+    proxy: {
+      "/api": { target: `http://127.0.0.1:${process.env.OCIMA_BACKEND_PORT || "5000"}`, ws: true },
+    },
+  },
 })

@@ -2,6 +2,7 @@ const { app, BrowserWindow, dialog } = require("electron")
 const { startServices, stopServices } = require("./services.cjs")
 
 let quitting = false
+let mainWindow
 
 async function quit() {
   if (quitting) return
@@ -25,9 +26,9 @@ function fail(error) {
 
 app.whenReady().then(async () => {
   try {
-    const url = await startServices(fail)
+    const url = await startServices(fail, app.getPath("userData"), app.isPackaged)
     if (quitting) return
-    const window = new BrowserWindow({
+    mainWindow = new BrowserWindow({
       width: 1440,
       height: 900,
       minWidth: 800,
@@ -35,11 +36,11 @@ app.whenReady().then(async () => {
       title: "OCIMA Live Streaming",
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
     })
-    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }))
-    window.webContents.on("will-navigate", (event, url) => {
-      if (new URL(url).origin !== new URL(window.webContents.getURL()).origin) event.preventDefault()
+    mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }))
+    mainWindow.webContents.on("will-navigate", (event, url) => {
+      if (new URL(url).origin !== new URL(mainWindow.webContents.getURL()).origin) event.preventDefault()
     })
-    await window.loadURL(url)
+    await mainWindow.loadURL(url)
   } catch (error) {
     fail(error)
   }

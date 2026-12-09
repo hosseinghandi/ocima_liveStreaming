@@ -1,0 +1,59 @@
+import { CircleAlert, Clock3, Expand, Loader2, Monitor, RotateCw, Settings } from "lucide-react"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardHeader } from "@/components/ui/card"
+import { stateLabels } from "@/labels"
+import { StreamView } from "./StreamView"
+import type { Camera } from "@/types"
+
+interface Props {
+  camera: Camera
+  startError?: string
+  onStart: (id: string) => void
+  onExpand: (id: string) => void
+  onSettings: (id: string) => void
+}
+
+export function CameraCard({ camera, startError, onStart, onExpand, onSettings }: Props) {
+  const failed = camera.state === "error" || !!startError
+  return (
+    <Card className="gap-2 py-2 shadow-card">
+      <CardHeader className="flex flex-row flex-wrap items-center gap-x-2 gap-y-1 px-3">
+        <Badge variant={failed ? "destructive" : "secondary"}>
+          {camera.present && !failed && camera.state !== "running" && <Loader2 className="animate-spin" />}
+          {!camera.present ? "Scollegata" : failed ? "Errore" : stateLabels[camera.state]}
+        </Badge>
+        {failed && camera.present && (
+          <Button variant="ghost" size="xs" onClick={() => onStart(camera.id)}>
+            <RotateCw /> Riprova
+          </Button>
+        )}
+        {camera.metrics && camera.present && camera.state === "running" && (
+          <div className="flex flex-wrap gap-x-2 text-xs text-ink-secondary">
+            <span className="inline-flex items-center gap-1"><Monitor className="size-3" />{camera.metrics.width} × {camera.metrics.height}</span>
+            <span className="inline-flex items-center gap-1" title="Fotogrammi acquisiti ed elaborati al secondo"><Clock3 className="size-3" />{camera.metrics.fps} FPS elaborati</span>
+          </div>
+        )}
+        <div className="ml-auto flex items-center gap-1">
+          <div className="group relative">
+            <Button variant="ghost" size="icon-sm" aria-label="Informazioni telecamera" aria-describedby={`info-${camera.id}`}><CircleAlert /></Button>
+            <div id={`info-${camera.id}`} role="tooltip" className="invisible absolute right-0 top-full z-20 w-56 rounded-md bg-sidebar p-3 text-xs text-white shadow-lg group-hover:visible group-focus-within:visible">
+              <p>{camera.name}</p>
+              <p>Modello: {camera.model}</p>
+              <p>Seriale: {camera.serial_number}</p>
+            </div>
+          </div>
+          <Button variant="ghost" size="icon-sm" aria-label={`Impostazioni ${camera.name}`} disabled={!camera.present || camera.state !== "running"} onClick={() => onSettings(camera.id)}><Settings /></Button>
+        </div>
+        {startError && <p role="alert" className="basis-full text-xs text-destructive">{startError}</p>}
+        {camera.warning && <p role="status" className="basis-full text-xs text-ink-secondary">{camera.warning}</p>}
+      </CardHeader>
+      <CardContent className="px-3">
+        <button type="button" className="relative block w-full rounded-lg focus-visible:outline-2 focus-visible:outline-primary" onClick={() => onExpand(camera.id)} aria-label={`Ingrandisci ${camera.name}`}>
+          <StreamView camera={camera} />
+          <Expand className="absolute right-3 top-3 size-5 text-white" aria-hidden="true" />
+        </button>
+      </CardContent>
+    </Card>
+  )
+}
