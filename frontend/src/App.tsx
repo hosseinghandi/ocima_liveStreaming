@@ -5,7 +5,7 @@ import { useCameras } from "@/hooks/useCameras"
 export default function App() {
   const state = useCameras()
   return (
-    <AppLayout cameras={state.cameras} view={state.view} onView={state.changeView}>
+    <AppLayout state={state}>
       <CamerasPage state={state} />
     </AppLayout>
   )

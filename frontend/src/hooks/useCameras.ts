@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { cameraStateUrl, saveView, startCamera } from "@/services/cameras"
+import { cameraStateUrl, saveView, startCamera, stopCamera } from "@/services/cameras"
 import type { Camera, CameraView } from "@/types"
 
 const RETRY_MS = 1000
@@ -18,25 +18,80 @@ export function useCameras() {
   const [startErrors, setStartErrors] = useState<Record<string, string>>({})
   const [view, setView] = useState<CameraView>("grid")
   const [viewError, setViewError] = useState<string | null>(null)
+  const [busy, setBusy] = useState<string[]>([])
+  const [hidden, setHidden] = useState<string[]>([])
+  const [order, setOrder] = useState<string[]>([])
+  const [refreshing, setRefreshing] = useState(false)
   const inFlight = useRef(new Set<string>())
+  const refreshingRef = useRef(false)
 
-  const start = useCallback(async (id: string) => {
-    if (inFlight.current.has(id)) return
+  const run = useCallback(async (id: string, operation: () => Promise<unknown>) => {
+    if (inFlight.current.has(id)) return false
     inFlight.current.add(id)
+    setBusy((current) => [...current, id])
     setStartErrors((errors) => {
       const next = { ...errors }
       delete next[id]
       return next
     })
     try {
-      await startCamera(id)
+      await operation()
+      return true
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason)
       setStartErrors((errors) => ({ ...errors, [id]: message }))
+      return false
     } finally {
       inFlight.current.delete(id)
+      setBusy((current) => current.filter((value) => value !== id))
     }
   }, [])
+
+  const start = useCallback((id: string) => run(id, () => startCamera(id)), [run])
+  const stop = useCallback((id: string) => run(id, () => stopCamera(id)), [run])
+
+  const hide = useCallback(async (id: string) => {
+    if (await stop(id)) setHidden((current) => [...current, id])
+  }, [stop])
+
+  const show = useCallback(async (id: string) => {
+    if (inFlight.current.has(id)) return
+    setHidden((current) => current.filter((value) => value !== id))
+    await start(id)
+  }, [start])
+
+  const present = cameras.filter((camera) => camera.present)
+  const orderedCameras = [...present].sort((a, b) => {
+    const aIndex = order.indexOf(a.id)
+    const bIndex = order.indexOf(b.id)
+    return (aIndex < 0 ? order.length : aIndex) - (bIndex < 0 ? order.length : bIndex)
+  })
+
+  const move = (id: string, target: number) => {
+    const ids = orderedCameras.map((camera) => camera.id)
+    const index = ids.indexOf(id)
+    if (index < 0 || !Number.isInteger(target) || target < 0 || target >= ids.length) return
+    ids.splice(index, 1)
+    ids.splice(target, 0, id)
+    setOrder(ids)
+  }
+
+  const refresh = async () => {
+    if (refreshingRef.current) return
+    refreshingRef.current = true
+    setRefreshing(true)
+    try {
+      await Promise.all(orderedCameras
+        .filter((camera) => !hidden.includes(camera.id) && (camera.state !== "stopped" || startErrors[camera.id]))
+        .map((camera) => run(camera.id, async () => {
+          await stopCamera(camera.id)
+          await startCamera(camera.id)
+        })))
+    } finally {
+      refreshingRef.current = false
+      setRefreshing(false)
+    }
+  }
 
   const changeView = useCallback(async (next: CameraView) => {
     try {
@@ -61,13 +116,6 @@ export function useCameras() {
           setLoading(snapshot.loading)
           setError(snapshot.error)
           setView(snapshot.view)
-          setStartErrors((errors) => {
-            const resolved = snapshot.cameras.filter((camera) => camera.state === "running" && errors[camera.id])
-            if (resolved.length === 0) return errors
-            const next = { ...errors }
-            for (const camera of resolved) delete next[camera.id]
-            return next
-          })
         } catch (reason) {
           console.error("Invalid camera state update.", reason)
           socket.close()
@@ -92,5 +140,5 @@ export function useCameras() {
     }
   }, [])
 
-  return { cameras, loading, error, startErrors, start, view, viewError, changeView }
+  return { cameras: orderedCameras, hidden, busy, loading, error, startErrors, start, stop, hide, show, move, refresh, refreshing, view, viewError, changeView }
 }

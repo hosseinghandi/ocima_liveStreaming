@@ -80,8 +80,8 @@ export function StreamView({ camera, expanded = false }: { camera: Camera; expan
       <img ref={image} alt={`Diretta ${camera.name}`} className={`${active && hasFrame && !frameError ? "" : "hidden"} ${size} w-full rounded-lg bg-sidebar object-contain`} />
       {(!active || !hasFrame || frameError) && (
         <div className={`flex ${size} w-full flex-col items-center justify-center gap-2 rounded-lg bg-sidebar px-4 text-center text-sm text-sidebar-muted`}>
-          {camera.present && !camera.error ? <Loader2 className="size-6 animate-spin" /> : <VideoOff className="size-6" />}
-          {!camera.present ? "Telecamera scollegata" : camera.error ?? (frameError ? "In attesa di un fotogramma" : "In attesa del video")}
+          {camera.present && camera.state !== "stopped" && camera.state !== "error" && !camera.error ? <Loader2 className="size-6 animate-spin" /> : <VideoOff className="size-6" />}
+          {!camera.present ? "Telecamera scollegata" : camera.state === "stopped" ? "Acquisizione in pausa" : camera.error ?? (camera.state === "error" ? "Errore telecamera" : frameError ? "In attesa di un fotogramma" : "In attesa del video")}
         </div>
       )}
     </>

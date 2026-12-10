@@ -275,13 +275,16 @@ class CameraManager:
         with camera_lock:
             with self._lock:
                 stream = self._streams.get(identifier)
-                if stream is None:
+                if identifier not in self._camera_details:
                     raise KeyError(identifier)
                 self._disabled.add(identifier)
-                del self._streams[identifier]
                 self._start_errors.pop(identifier, None)
                 self._notify()
-            stream.stop()
+            if stream is not None:
+                stream.stop()
+                with self._lock:
+                    del self._streams[identifier]
+                    self._notify()
 
     def close(self):
         self._stop_monitor.set()

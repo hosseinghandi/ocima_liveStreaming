@@ -5,6 +5,7 @@ const base = "/api/cameras"
 
 export type WhiteBalanceSnapshot = { selector: string; ratios: Record<string, number> }
 export const startCamera = (id: string) => http(`${base}/${id}/start`, "POST")
+export const stopCamera = (id: string) => http(`${base}/${id}/stop`, "POST")
 export const readSettings = (id: string) => http<CameraSettings>(`${base}/${id}/settings`)
 export const applySettings = (id: string, changes: CameraChanges, persist = true) => http<{ settings: CameraSettings; warning: string | null }>(`${base}/${id}/settings${persist ? "" : "/preview"}`, "POST", { changes })
 export const readWhiteBalance = (id: string) => http<WhiteBalanceSnapshot>(`${base}/${id}/white-balance/capture`, "POST")

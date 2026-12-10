@@ -3,6 +3,8 @@ node_modules/
 __pycache__/
 *.py[cod]
 frontend/dist/
+resources/
+release/
 stapipy_manual/
 stapipy_samples/
 requirements.txt/
