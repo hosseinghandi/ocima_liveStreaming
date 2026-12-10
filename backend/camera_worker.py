@@ -6,6 +6,8 @@ from backend.camera_settings import CameraRollbackError, FRAME_RATE_LIMIT_WARNIN
 
 logger = logging.getLogger(__name__)
 
+DEVICE_HEALTH_CHECK_INTERVAL = 1
+
 
 def discover(sender):
     try:
@@ -111,11 +113,18 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
         metrics_started = time.monotonic()
         metrics_frames = 0
         automatic_started = 0
+        health_checked = time.monotonic() - DEVICE_HEALTH_CHECK_INTERVAL
         previous_automatic = None
 
-        while not stop.is_set() and stream.is_grabbing:
-            if device.is_device_lost:
-                raise RuntimeError("Camera disconnected.")
+        while True:
+            if stop.is_set():
+                break
+            if time.monotonic() - health_checked >= DEVICE_HEALTH_CHECK_INTERVAL:
+                health_checked = time.monotonic()
+                if not stream.is_grabbing:
+                    break
+                if device.is_device_lost:
+                    raise RuntimeError("Camera disconnected.")
             if time.monotonic() - automatic_started >= 0.25:
                 automatic_started = time.monotonic()
                 try:
@@ -125,13 +134,13 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
                         automatic["AcquisitionFrameRate"] = rate["value"]
                         automatic["AcquisitionFrameRateMax"] = rate["max"]
                     for auto_name, value_name in (("ExposureAuto", "ExposureTime"), ("GainAuto", "Gain"), ("BalanceWhiteAuto", "BalanceRatio")):
-                        mode = describe_feature(nodemap, st, auto_name)
+                        mode = describe_feature(nodemap, st, auto_name, values_only=True)
                         if mode["available"] and mode["value"] != "Off":
-                            value = describe_feature(nodemap, st, value_name)
+                            value = describe_feature(nodemap, st, value_name, values_only=True)
                             if value["available"]:
                                 automatic[value_name] = value["value"]
                                 if value_name == "BalanceRatio":
-                                    selector = describe_feature(nodemap, st, "BalanceRatioSelector")
+                                    selector = describe_feature(nodemap, st, "BalanceRatioSelector", values_only=True)
                                     if selector["available"]:
                                         automatic["BalanceRatioSelector"] = selector["value"]
                 except st.PyStError:

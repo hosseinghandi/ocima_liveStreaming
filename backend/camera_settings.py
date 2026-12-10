@@ -43,34 +43,37 @@ def limit_frame_rate(detail, value):
     return value
 
 
-def describe_feature(nodemap, st, name):
+def describe_feature(nodemap, st, name, *, values_only=False):
     node = nodemap.get_node(name)
     if node is None or not node.is_implemented:
         return {"available": False}
     if not node.is_available or not node.is_readable:
         return {"available": False}
     kind = node.principal_interface_type
-    result = {"available": True, "writable": node.is_writable}
+    result = {"available": True}
+    if not values_only:
+        result["writable"] = node.is_writable
     if kind == st.EGCInterfaceType.IEnumeration:
         feature = st.PyIEnumeration(node)
-        result.update(
-            type="enum",
-            value=st.PyIEnumEntry(feature.current_entry).symbolic_value,
-            options=[
+        result.update(type="enum", value=st.PyIEnumEntry(feature.current_entry).symbolic_value)
+        if not values_only:
+            result["options"] = [
                 st.PyIEnumEntry(entry).symbolic_value
                 for entry in feature.entries if entry.is_available
-            ],
-        )
+            ]
     elif kind in (st.EGCInterfaceType.IInteger, st.EGCInterfaceType.IFloat):
         feature = st.PyIInteger(node) if kind == st.EGCInterfaceType.IInteger else st.PyIFloat(node)
-        result.update(
-            type="integer" if kind == st.EGCInterfaceType.IInteger else "float",
-            value=feature.value, min=feature.min, max=feature.max,
-            step=feature.inc if feature.inc_mode == st.EGCIncMode.FixedIncrement else None,
-        )
-        if name == "AcquisitionFrameRate":
+        result.update(type="integer" if kind == st.EGCInterfaceType.IInteger else "float", value=feature.value)
+        if not values_only:
+            result.update(
+                min=feature.min, max=feature.max,
+                step=feature.inc if feature.inc_mode == st.EGCIncMode.FixedIncrement else None,
+            )
+        elif name == "AcquisitionFrameRate":
+            result["max"] = feature.max
+        if name == "AcquisitionFrameRate" and not values_only:
             result["application_min"] = MIN_PREVIEW_FRAME_RATE
-        elif name == "ExposureTime":
+        elif name == "ExposureTime" and not values_only:
             result["application_max"] = MAX_PREVIEW_EXPOSURE_US
     elif kind == st.EGCInterfaceType.IBoolean:
         result.update(type="boolean", value=st.PyIBoolean(node).value)
