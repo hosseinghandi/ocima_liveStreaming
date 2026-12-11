@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react"
 import { applySettings, readSettings, readWhiteBalance, restoreWhiteBalance } from "@/services/cameras"
 import type { WhiteBalanceSnapshot } from "@/services/cameras"
 import type { CameraChanges, CameraSettings } from "@/types"
+import { useToast } from "@/components/ui/toast"
 
 type Draft = Record<string, string | boolean>
-const REGION = new Set(["Width", "Height"])
+const REGION = new Set(["Width", "Height", "OffsetX", "OffsetY", "CenterRegion"])
 const PREVIEW_DELAY = 120
 
 function message(reason: unknown) {
@@ -24,6 +25,7 @@ function typedValue(settings: CameraSettings, name: string, raw: string | boolea
 }
 
 export function useCameraSettings(cameraId: string, onClose: () => void, liveRate: number | undefined) {
+  const { showError } = useToast()
   const [settings, setSettings] = useState<CameraSettings | null>(null)
   const [draft, setDraft] = useState<Draft>({})
   const [error, setError] = useState<string | null>(null)
@@ -63,14 +65,23 @@ export function useCameraSettings(cameraId: string, onClose: () => void, liveRat
       setSettings(value)
       setDraft({})
     }).catch((reason) => {
-      if (valid) setError(message(reason))
+      if (valid) {
+        const details = message(reason)
+        setError(details)
+        showError("Errore impostazioni", details)
+      }
     })
     return () => {
       valid = false
       active.current = false
       if (timer.current) clearTimeout(timer.current)
     }
-  }, [cameraId, reload])
+  }, [cameraId, reload, showError])
+
+  function reportError(details: string) {
+    setError(details)
+    showError("Errore impostazioni", details)
+  }
 
   function updateSettings(value: CameraSettings) {
     current.current = value
@@ -118,7 +129,7 @@ export function useCameraSettings(cameraId: string, onClose: () => void, liveRat
           } catch (readError) {
             details += ` Impossibile verificare i valori attuali: ${message(readError)}`
           }
-          if (active.current) setError(details)
+          if (active.current) reportError(details)
         } finally {
           if (changes.AcquisitionFrameRate !== undefined && pending.current.AcquisitionFrameRate === undefined && active.current) {
             ratePendingRef.current = false
@@ -163,7 +174,7 @@ export function useCameraSettings(cameraId: string, onClose: () => void, liveRat
       if (timer.current) clearTimeout(timer.current)
       timer.current = setTimeout(() => { timer.current = null; void startPreview() }, PREVIEW_DELAY)
     } catch (reason) {
-      setError(message(reason))
+      reportError(message(reason))
     }
   }
 
@@ -206,7 +217,7 @@ export function useCameraSettings(cameraId: string, onClose: () => void, liveRat
       setDraft({})
       setError(null)
     } catch (reason) {
-      setError(message(reason))
+      reportError(message(reason))
     } finally {
       busyRef.current = false
       setBusy(false)
@@ -243,16 +254,16 @@ export function useCameraSettings(cameraId: string, onClose: () => void, liveRat
       if (Object.keys(restore).length) await applySettings(cameraId, restore, false)
       if (whiteBalance.current) await restoreWhiteBalance(cameraId, whiteBalance.current)
       const rate = original.AcquisitionFrameRate
-      if (touched.current.has("AcquisitionFrameRate") && rate?.available) {
+      if ((touched.current.has("AcquisitionFrameRate") || touched.current.has("MaxFrameRate")) && rate?.available) {
         await applySettings(cameraId, { AcquisitionFrameRate: rate.value }, false)
       }
       const enable = original.AcquisitionFrameRateEnable
-      if (touched.current.has("AcquisitionFrameRateEnable") && enable?.available) {
+      if ((touched.current.has("AcquisitionFrameRateEnable") || touched.current.has("MaxFrameRate")) && enable?.available) {
         await applySettings(cameraId, { AcquisitionFrameRateEnable: enable.value }, false)
       }
       onClose()
     } catch (reason) {
-      setError(`Impossibile ripristinare le modifiche non salvate: ${message(reason)}`)
+      reportError(`Impossibile ripristinare le modifiche non salvate: ${message(reason)}`)
       setRestoreFailed(true)
     } finally {
       busyRef.current = false

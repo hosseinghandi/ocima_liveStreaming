@@ -6,7 +6,7 @@ import { useCameras } from "@/hooks/useCameras"
 import { StreamView } from "./StreamView"
 
 export function CameraOrderDialog({ state, onClose }: { state: ReturnType<typeof useCameras>; onClose: () => void }) {
-  const { cameras, hidden, busy, startErrors, move, hide, show } = state
+  const { cameras, hidden, busy, move, hide, show } = state
   const scrollArea = useRef<HTMLDivElement>(null)
   const grid = useRef<HTMLElement>(null)
   const drag = useRef<{ id: string; pointerId: number; x: number; y: number } | null>(null)
@@ -135,7 +135,6 @@ export function CameraOrderDialog({ state, onClose }: { state: ReturnType<typeof
                 </div>
                 <div className="min-w-0">
                   <StreamView camera={camera} />
-                  {startErrors[camera.id] && <p role="alert" className="text-xs text-destructive">{startErrors[camera.id]}</p>}
                 </div>
               </div>
             ))}

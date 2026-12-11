@@ -3,13 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "main": "electron/main.cjs",
+  "workspaces": [
+    "frontend"
+  ],
   "scripts": {
     "desktop": "electron .",
-    "build:frontend": "npm --prefix frontend run build",
+    "build:frontend": "npm run build --workspace frontend",
     "build:backend": ".venv\\Scripts\\python.exe -m PyInstaller --noconfirm --clean --onedir --name ocima-backend --distpath dist/backend --workpath build/pyinstaller --specpath build/pyinstaller --paths . --collect-all stapipy --collect-all cv2 --collect-all uvicorn --collect-all websockets backend/desktop.py",
     "build:electron": "npm run build:frontend && npm run build:backend && electron-builder --win nsis --publish never"
   },
   "devDependencies": {
+    "@types/node": "^26.6.11",
     "electron": "^45.6.1",
     "electron-builder": "^26.0.12"
   },
@@ -17,7 +21,7 @@
     "appId": "com.ocima.live-streaming",
     "productName": "OCIMA Live Streaming",
     "directories": {
-      "output": "release/desktop"
+      "output": "release"
     },
     "files": [
       "electron/**/*",
@@ -25,7 +29,7 @@
     ],
     "extraResources": [
       {
-        "from": "frontend/dist",
+        "from": "dist/frontend",
         "to": "frontend"
       },
       {

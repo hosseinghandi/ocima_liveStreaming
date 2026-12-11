@@ -39,11 +39,13 @@ function RegionField({ name, label, feature, value, disabled, onChange }: {
   )
 }
 
-function AutoControl({ name, label, feature, value, disabled, onChange }: {
+function AutoControl({ name, label, feature, value, currentValue, unit, disabled, onChange }: {
   name: string
   label: string
   feature: CameraFeature | undefined
   value: string | boolean | number | undefined
+  currentValue?: number | null
+  unit?: string
   disabled: boolean
   onChange: (value: string) => void
 }) {
@@ -52,8 +54,11 @@ function AutoControl({ name, label, feature, value, disabled, onChange }: {
   const canChange = supported && feature.writable
   const id = `setting-${name}`
   return (
-    <div className="flex min-h-6 items-center justify-between gap-3">
-      <label htmlFor={id} className="text-xs font-medium">{label}</label>
+    <div className="flex min-h-6 items-center justify-between gap-2">
+      <label htmlFor={id} className="text-xs font-medium">
+        {label}
+        {currentValue !== undefined && <span className="font-normal text-ink-secondary"> · Valore attuale: {currentValue === null ? "—" : formatNumber(currentValue)}{unit ? ` ${unit}` : ""}</span>}
+      </label>
       {supported ? (
         <Switch id={id} checked={value !== "Off"} disabled={disabled || !canChange} onCheckedChange={(checked) => onChange(checked ? "Continuous" : "Off")} />
       ) : <span className="text-xs text-muted-foreground">{feature?.available ? String(feature.value) : "Non disponibile"}</span>}
@@ -91,13 +96,16 @@ function RangeControl({ name, label, feature, value, displayValue, displayMaximu
     onChange(String(Math.min(max, Math.max(min, next))))
   }
   return (
-    <div className="space-y-0.5">
-      <div className="flex items-center justify-between gap-3 text-xs text-ink-secondary">
-        <span>{label}</span>
+    <div>
+      <div className="flex items-center justify-between gap-2 text-xs text-ink-secondary">
+        <span>
+          {label}
+          {feature.application_min !== undefined && <span className="text-[11px] text-muted-foreground"> · Minimo: {formatNumber(feature.application_min)} FPS{displayMaximum !== undefined && ` · Massimo attuale: ${displayMaximum === null ? "—" : formatNumber(displayMaximum)} FPS`}</span>}
+        </span>
         <span className="rounded bg-white px-1.5 text-[11px] tabular-nums">{displayValue === null ? "—" : formatNumber(displayValue ?? numeric)}{unit ? ` ${unit}` : ""}</span>
       </div>
       <Slider aria-label={label} min={0} max={1000} step={1} value={[Math.max(0, Math.min(1000, position))]} disabled={disabled || max <= min} onValueChange={([next]) => update(next)} />
-      {feature.application_min !== undefined && <p className="text-[11px] text-muted-foreground">Minimo app: {formatNumber(feature.application_min)} FPS · Massimo attuale: {displayMaximum === null ? "—" : formatNumber(displayMaximum ?? max)} FPS{max < min ? " · non supportato dalla telecamera" : ""}</p>}
+      {max < min && <p className="text-[11px] text-muted-foreground">Intervallo non supportato dalla telecamera.</p>}
     </div>
   )
 }
@@ -122,50 +130,64 @@ export function CameraSettingsDialog({ camera, onClose }: { camera: Camera; onCl
   }
 
   const rate = settings?.AcquisitionFrameRate
-  const rateMax = camera.automatic?.AcquisitionFrameRateMax
+  const rateMax = live ? camera.automatic?.AcquisitionFrameRateMax : undefined
+  const maximumRate = auto("MaxFrameRate") === true
+  const exposureAuto = typeof auto("ExposureAuto") === "string" && auto("ExposureAuto") !== "Off"
+  const gainAuto = typeof auto("GainAuto") === "string" && auto("GainAuto") !== "Off"
+  const exposure = live ? camera.automatic?.ExposureTime : undefined
+  const gain = live ? camera.automatic?.Gain : undefined
   const rateFeature = rate?.available && (rate.type === "integer" || rate.type === "float") && rateMax !== undefined
     ? { ...rate, max: rateMax } : rate
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !saving) void close() }}>
-      <DialogContent className="flex max-h-[92vh] w-[min(96vw,72rem)] flex-col overflow-hidden border-border bg-white p-0" onEscapeKeyDown={(event) => { if (saving) event.preventDefault() }} onPointerDownOutside={(event) => { if (saving) event.preventDefault() }}>
+      <DialogContent className="flex max-h-[92vh] w-[min(96vw,80rem)] flex-col overflow-hidden border-border bg-white p-0" onEscapeKeyDown={(event) => { if (saving) event.preventDefault() }} onPointerDownOutside={(event) => { if (saving) event.preventDefault() }}>
         <header className="border-b border-border px-4 py-2.5 pr-10">
           <DialogTitle className="text-sm font-semibold">Impostazioni telecamera</DialogTitle>
           <DialogDescription className="text-[11px] text-muted-foreground">{camera.name} · S/N {camera.serial_number}</DialogDescription>
         </header>
         <div className="min-h-0 overflow-y-auto p-3">
-          <div className="grid gap-3 md:h-[26rem] md:grid-cols-2">
-            <section className="flex min-h-0 min-w-0">
-              <StreamView camera={camera} expanded />
+          <div className="grid items-stretch gap-3 md:grid-cols-2">
+            <section className="relative aspect-video w-full min-w-0" style={camera.metrics && camera.metrics.width > 0 && camera.metrics.height > 0 ? { aspectRatio: `${camera.metrics.width} / ${camera.metrics.height}` } : undefined}>
+              <div className="absolute inset-0">
+                <StreamView camera={camera} expanded />
+              </div>
             </section>
-            <section className="min-h-0 min-w-0 overflow-y-auto rounded-lg">
+            <section className="min-w-0">
               {!settings && !error && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />Lettura impostazioni…</p>}
               {settings && (
-                <div className="h-full space-y-1 rounded-lg border border-border bg-surface-muted p-2">
-                  <div>
+                <div className="flex h-full flex-col justify-between gap-1 rounded-lg border border-border bg-surface-muted p-2">
+                  <div className="border-b border-border pb-1">
                     <h3 className="mb-1 text-xs font-semibold">Regione</h3>
-                    <div className="grid grid-cols-2 gap-1">
-                      {([["Width", "Larghezza"], ["Height", "Altezza"]] as const).map(([name, label]) => (
+                    <div className="mb-1 flex items-center justify-between gap-1">
+                      <label htmlFor="setting-CenterRegion" className="text-xs font-medium">Centra automaticamente l'inquadratura</label>
+                      <Switch id="setting-CenterRegion" checked={auto("CenterRegion") === true} disabled={saving} onCheckedChange={(value) => change("CenterRegion", value)} />
+                    </div>
+                    <div className={`grid grid-cols-2 gap-1 ${auto("CenterRegion") === false ? "lg:grid-cols-4" : ""}`}>
+                      {([["Width", "Larghezza"], ["Height", "Altezza"], ...(auto("CenterRegion") === false ? [["OffsetX", "Offset orizzontale"], ["OffsetY", "Offset verticale"]] as const : [])] as const).map(([name, label]) => (
                         <RegionField key={name} name={name} label={label} feature={settings[name]} value={valueOf(settings, draft, name)} disabled={saving} onChange={(value) => change(name, value)} />
                       ))}
                     </div>
+                    <p className="mt-1 text-[11px] text-muted-foreground">Le modifiche alla regione richiedono Applica e interrompono brevemente la diretta.</p>
                   </div>
-                  <div className="space-y-2">
-                    <RangeControl name="AcquisitionFrameRate" label="Frame rate" unit="FPS" feature={rateFeature} value={(ratePending ? draft.AcquisitionFrameRate : liveRate) ?? valueOf(settings, draft, "AcquisitionFrameRate")} displayValue={liveRate ?? null} displayMaximum={camera.present && camera.state === "running" ? rateMax ?? null : null} disabled={saving || (!!settings.AcquisitionFrameRate?.available && !settings.AcquisitionFrameRate.writable && !(settings.AcquisitionFrameRateEnable?.available && settings.AcquisitionFrameRateEnable.type === "boolean" && !settings.AcquisitionFrameRateEnable.value && settings.AcquisitionFrameRateEnable.writable))} onChange={(value) => change("AcquisitionFrameRate", value)} />
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="setting-MaxFrameRate" className="text-xs font-medium">
+                        Usa il frame rate massimo disponibile
+                        {maximumRate && <span className="font-normal text-ink-secondary"> · Massimo attuale: {rateMax === undefined ? "—" : formatNumber(rateMax)} FPS</span>}
+                      </label>
+                      <Switch id="setting-MaxFrameRate" checked={maximumRate} disabled={saving || !rate?.available} onCheckedChange={(value) => change("MaxFrameRate", value)} />
+                    </div>
+                    <RangeControl name="AcquisitionFrameRate" label="Frame rate" unit="FPS" feature={rateFeature} value={(ratePending ? draft.AcquisitionFrameRate : liveRate) ?? valueOf(settings, draft, "AcquisitionFrameRate")} displayValue={maximumRate ? liveRate ?? null : undefined} displayMaximum={maximumRate ? undefined : rateMax ?? null} disabled={saving || auto("MaxFrameRate") !== false || (!!settings.AcquisitionFrameRate?.available && !settings.AcquisitionFrameRate.writable && !(settings.AcquisitionFrameRateEnable?.available && settings.AcquisitionFrameRateEnable.type === "boolean" && !settings.AcquisitionFrameRateEnable.value && settings.AcquisitionFrameRateEnable.writable))} onChange={(value) => change("AcquisitionFrameRate", value)} />
                     <div className="border-t border-border pt-1">
-                      <AutoControl name="ExposureAuto" label="Esposizione automatica" feature={settings.ExposureAuto} value={auto("ExposureAuto")} disabled={saving} onChange={(value) => change("ExposureAuto", value)} />
-                      <RangeControl name="ExposureTime" label="Tempo di esposizione" unit="µs" logarithmic feature={settings.ExposureTime} value={auto("ExposureAuto") !== "Off" ? camera.automatic?.ExposureTime ?? valueOf(settings, draft, "ExposureTime") : valueOf(settings, draft, "ExposureTime")} disabled={manualDisabled("ExposureTime", "ExposureAuto")} onChange={(value) => change("ExposureTime", value)} />
+                      <AutoControl name="ExposureAuto" label="Esposizione automatica" feature={settings.ExposureAuto} value={auto("ExposureAuto")} currentValue={exposureAuto ? exposure ?? null : undefined} unit="µs" disabled={saving} onChange={(value) => change("ExposureAuto", value)} />
+                      <RangeControl name="ExposureTime" label="Tempo di esposizione" unit="µs" logarithmic feature={settings.ExposureTime} value={exposureAuto ? exposure ?? valueOf(settings, draft, "ExposureTime") : valueOf(settings, draft, "ExposureTime")} displayValue={exposureAuto ? exposure ?? null : undefined} disabled={manualDisabled("ExposureTime", "ExposureAuto")} onChange={(value) => change("ExposureTime", value)} />
                     </div>
                     <div className="border-t border-border pt-1">
-                      <AutoControl name="GainAuto" label="Guadagno automatico" feature={settings.GainAuto} value={auto("GainAuto")} disabled={saving} onChange={(value) => change("GainAuto", value)} />
-                      <RangeControl name="Gain" label="Guadagno" feature={settings.Gain} value={auto("GainAuto") !== "Off" ? camera.automatic?.Gain ?? valueOf(settings, draft, "Gain") : valueOf(settings, draft, "Gain")} disabled={manualDisabled("Gain", "GainAuto")} onChange={(value) => change("Gain", value)} />
+                      <AutoControl name="GainAuto" label="Guadagno automatico" feature={settings.GainAuto} value={auto("GainAuto")} currentValue={gainAuto ? gain ?? null : undefined} disabled={saving} onChange={(value) => change("GainAuto", value)} />
+                      <RangeControl name="Gain" label="Guadagno" feature={settings.Gain} value={gainAuto ? gain ?? valueOf(settings, draft, "Gain") : valueOf(settings, draft, "Gain")} displayValue={gainAuto ? gain ?? null : undefined} disabled={manualDisabled("Gain", "GainAuto")} onChange={(value) => change("Gain", value)} />
                     </div>
                     <div className="border-t border-border pt-1">
-                      <AutoControl 
-                      name="BalanceWhiteAuto" 
-                      label="Bilanciamento automatico del bianco" 
-                      feature={settings.BalanceWhiteAuto} 
-                      value={auto("BalanceWhiteAuto")} 
-                      disabled={saving} onChange={(value) => change("BalanceWhiteAuto", value)} />
+                      <AutoControl name="BalanceWhiteAuto" label="Bilanciamento automatico del bianco" feature={settings.BalanceWhiteAuto} value={auto("BalanceWhiteAuto")} disabled={saving} onChange={(value) => change("BalanceWhiteAuto", value)} />
                     </div>
                   </div>
                 </div>
@@ -180,7 +202,6 @@ export function CameraSettingsDialog({ camera, onClose }: { camera: Camera; onCl
               {live ? "In diretta" : "Non in diretta"}
             </span>
             {camera.metrics && live && <span className="tabular-nums">{camera.metrics.width} × {camera.metrics.height} · {formatNumber(camera.metrics.fps)} FPS elaborati</span>}
-            {error && <span role="alert" className="font-medium text-destructive">{error}</span>}
             {warning && <span role="status">{warning}</span>}
             {camera.warning && camera.warning !== warning && <span role="status">{camera.warning}</span>}
             {error && !settings && <Button variant="outline" size="xs" onClick={reload}>Riprova</Button>}

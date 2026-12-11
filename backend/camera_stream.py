@@ -11,7 +11,7 @@ COMMAND_TIMEOUT = 20
 
 
 class CameraStream:
-    def __init__(self, context, interface_id, device_id, on_state_change, on_default_region, on_corrected_rate, settings, use_default_region, on_unexpected_exit, recovering=False):
+    def __init__(self, context, interface_id, device_id, on_state_change, on_default_region, on_corrected_rate, on_defaults, settings, use_default_region, modes, on_unexpected_exit, recovering=False):
         self._condition = threading.Condition()
         self._state = "starting"
         self._error = None
@@ -19,11 +19,15 @@ class CameraStream:
         self._metrics = None
         self._automatic = {}
         self._warning = "La diretta si è interrotta. Ripristino automatico con le impostazioni salvate." if recovering else None
+        self._settings_warnings = {}
+        self._frame_stalled = False
+        self._disconnected = False
         self._sequence = 0
         self._stopping = False
         self._on_state_change = on_state_change
         self._on_default_region = on_default_region
         self._on_corrected_rate = on_corrected_rate
+        self._on_defaults = on_defaults
         self._on_unexpected_exit = on_unexpected_exit
         self._was_running = False
         self._startup_error = None
@@ -38,7 +42,7 @@ class CameraStream:
         command_receiver, self._command_sender = context.Pipe(duplex=False)
         self._command_receiver = command_receiver
         self._process = context.Process(
-            target=acquire, args=(sender, command_receiver, self._stop, interface_id, device_id, settings, use_default_region),
+            target=acquire, args=(sender, command_receiver, self._stop, interface_id, device_id, settings, use_default_region, modes),
             daemon=True,
         )
         self._reader = threading.Thread(target=self._read, daemon=True)
@@ -60,11 +64,11 @@ class CameraStream:
         try:
             while True:
                 kind, value = self._receiver.recv()
-                callback = self._on_default_region if kind == "default_region" else self._on_corrected_rate if kind in ("corrected_rate", "adjusted_rate") else None
+                callback = self._on_default_region if kind == "default_region" else self._on_corrected_rate if kind in ("corrected_rate", "adjusted_rate") else self._on_defaults if kind == "initial_settings" else None
                 if callback is not None:
                     try:
                         callback(value)
-                    except Exception as exc:
+                    except Exception:
                         logger.exception("Could not save startup camera settings")
                         self._startup_error = f"Camera settings applied but saving failed: {exc}"
                         self._stop.set()
@@ -84,6 +88,18 @@ class CameraStream:
                         self._metrics = value
                     elif kind == "automatic":
                         self._automatic = value
+                    elif kind == "frame_stalled":
+                        self._frame_stalled = value
+                        if value:
+                            self._metrics = None
+                    elif kind == "device_lost":
+                        self._disconnected = value
+                    elif kind == "settings_warning":
+                        name, message = value
+                        if message:
+                            self._settings_warnings[name] = message
+                        else:
+                            self._settings_warnings.pop(name, None)
                     elif kind == "response":
                         identifier, success, result = value
                         if identifier == self._pending_command:
@@ -94,13 +110,11 @@ class CameraStream:
                         self._warning = FRAME_RATE_WARNING
                     elif kind == "adjusted_rate":
                         self._warning = FRAME_RATE_LIMIT_WARNING
-                    if kind in ("default_region", "corrected_rate", "adjusted_rate") and self._startup_error:
+                    if kind in ("default_region", "corrected_rate", "adjusted_rate", "initial_settings") and self._startup_error:
                         self._state, self._error = "error", self._startup_error
                     self._condition.notify_all()
-                if kind in ("state", "metrics", "automatic", "corrected_rate", "adjusted_rate", "response") or (kind == "default_region" and self._startup_error):
+                if kind in ("state", "metrics", "automatic", "frame_stalled", "device_lost", "settings_warning", "corrected_rate", "adjusted_rate", "response") or (kind in ("default_region", "initial_settings") and self._startup_error):
                     self._on_state_change()
-                    if self._was_running and not self._stopping:
-                        self._on_unexpected_exit()
         except EOFError:
             pass
         except (OSError, ValueError):
@@ -120,8 +134,12 @@ class CameraStream:
                 self._frame = None
                 self._metrics = None
                 self._automatic = {}
+                self._frame_stalled = False
+                unexpected = self._was_running and not self._stopping
                 self._condition.notify_all()
             self._on_state_change()
+            if unexpected:
+                self._on_unexpected_exit()
 
     def stop(self):
         with self._condition:
@@ -137,7 +155,22 @@ class CameraStream:
 
     def status(self):
         with self._condition:
-            return {"state": self._state, "error": self._error, "metrics": self._metrics, "warning": self._warning, "automatic": self._automatic}
+            warnings = [self._warning] if self._warning else []
+            warnings.extend(self._settings_warnings.values())
+            if self._frame_stalled:
+                warnings.append("Nessun fotogramma ricevuto dalla telecamera. Verifica della connessione in corso.")
+            return {"state": self._state, "error": self._error, "metrics": self._metrics, "warning": " ".join(warnings) or None, "automatic": self._automatic}
+
+    def is_disconnected(self):
+        with self._condition:
+            return self._disconnected
+
+    def has_exited(self):
+        return not self._reader.is_alive()
+
+    def frame_sequence(self):
+        with self._condition:
+            return self._sequence
 
     def command(self, action, changes=None):
         with self._command_lock:

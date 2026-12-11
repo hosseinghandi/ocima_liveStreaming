@@ -11,6 +11,8 @@ export const applySettings = (id: string, changes: CameraChanges, persist = true
 export const readWhiteBalance = (id: string) => http<WhiteBalanceSnapshot>(`${base}/${id}/white-balance/capture`, "POST")
 export const restoreWhiteBalance = (id: string, snapshot: WhiteBalanceSnapshot) => http<CameraSettings>(`${base}/${id}/white-balance`, "POST", snapshot)
 export const saveView = (view: CameraView) => http(`${base}/view`, "PUT", { view })
+export const saveOrder = (cameras: string[]) => http(`${base}/order`, "PUT", { cameras })
+export const saveVisibility = (id: string, hidden: boolean) => http(`${base}/${id}/visibility`, "PUT", { hidden })
 const websocketUrl = (path: string) => {
   const url = new URL(path, window.location.href)
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:"

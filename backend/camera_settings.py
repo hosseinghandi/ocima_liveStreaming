@@ -1,3 +1,4 @@
+import logging
 import math
 
 
@@ -14,6 +15,11 @@ MIN_PREVIEW_FRAME_RATE = 1
 MAX_PREVIEW_EXPOSURE_US = 1_000_000 / MIN_PREVIEW_FRAME_RATE
 FRAME_RATE_WARNING = "Il frame rate non può essere inferiore a 1 FPS; è stato impostato a 1 FPS."
 FRAME_RATE_LIMIT_WARNING = "Frame rate adattato al limite attuale della telecamera."
+logger = logging.getLogger(__name__)
+
+
+class CameraSettingsError(ValueError):
+    pass
 
 
 class CameraRollbackError(RuntimeError):
@@ -38,7 +44,7 @@ def limit_frame_rate(detail, value):
             if detail["type"] == "integer":
                 maximum = int(maximum)
         if maximum < MIN_PREVIEW_FRAME_RATE:
-            raise ValueError("Il frame rate massimo della telecamera è inferiore a 1 FPS; ridurre il tempo di esposizione.")
+            raise CameraSettingsError("Il frame rate massimo della telecamera è inferiore a 1 FPS; ridurre il tempo di esposizione.")
         return maximum
     return value
 
@@ -88,23 +94,23 @@ def describe_settings(nodemap, st):
 
 def write_feature(nodemap, st, name, value):
     if name not in FEATURES and name not in WHITE_BALANCE_FIELDS:
-        raise ValueError(f"Unsupported setting: {name}")
+        raise CameraSettingsError(f"Impostazione non supportata: {name}.")
     detail = describe_feature(nodemap, st, name)
     if not detail["available"]:
-        raise ValueError(f"{name} is not writable on this camera.")
+        raise CameraSettingsError(f"{name} non è modificabile su questa telecamera.")
     if detail["type"] == "enum" and (not isinstance(value, str) or value not in detail["options"]):
-        raise ValueError(f"Invalid value for {name}.")
+        raise CameraSettingsError(f"Valore non valido per {name}.")
     if detail["type"] == "boolean" and not isinstance(value, bool):
-        raise ValueError(f"Invalid value for {name}.")
+        raise CameraSettingsError(f"Valore non valido per {name}.")
     if detail["type"] in ("integer", "float"):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-            raise ValueError(f"Invalid value for {name}.")
+            raise CameraSettingsError(f"Valore non valido per {name}.")
         if detail["type"] == "integer" and not isinstance(value, int):
-            raise ValueError(f"{name} must be an integer.")
+            raise CameraSettingsError(f"{name} deve essere un numero intero.")
     if detail["value"] == value:
         return
     if not detail["writable"]:
-        raise ValueError(f"{name} is not writable on this camera.")
+        raise CameraSettingsError(f"{name} non è modificabile su questa telecamera.")
     node = nodemap.get_node(name)
     if detail["type"] == "enum":
         feature = st.PyIEnumeration(node)
@@ -112,15 +118,15 @@ def write_feature(nodemap, st, name, value):
             if entry.is_available and st.PyIEnumEntry(entry).symbolic_value == value:
                 feature.set_int_value(entry.value)
                 return
-        raise ValueError(f"Invalid value for {name}.")
+        raise CameraSettingsError(f"Valore non valido per {name}.")
     if detail["type"] == "boolean":
         st.PyIBoolean(node).value = value
         return
     if not detail["min"] <= value <= detail["max"]:
-        raise ValueError(f"{name} must be between {detail['min']} and {detail['max']}.")
+        raise CameraSettingsError(f"{name} deve essere compreso tra {detail['min']} e {detail['max']}.")
     step = detail["step"]
     if step and not math.isclose((value - detail["min"]) / step, round((value - detail["min"]) / step), abs_tol=1e-7):
-        raise ValueError(f"{name} must use increments of {step}.")
+        raise CameraSettingsError(f"{name} deve usare incrementi di {step}.")
     feature = st.PyIInteger(node) if detail["type"] == "integer" else st.PyIFloat(node)
     feature.value = value
 
@@ -129,7 +135,7 @@ def capture_white_balance(nodemap, st):
     mode = describe_feature(nodemap, st, "BalanceWhiteAuto")
     selector = describe_feature(nodemap, st, "BalanceRatioSelector")
     if not mode["available"] or mode["value"] != "Off" or not selector["available"] or selector["type"] != "enum":
-        raise ValueError("Impossibile acquisire i valori del bilanciamento del bianco.")
+        raise CameraSettingsError("Impossibile acquisire i valori del bilanciamento del bianco.")
     original = selector["value"]
     ratios = {}
     try:
@@ -137,19 +143,19 @@ def capture_white_balance(nodemap, st):
             write_feature(nodemap, st, "BalanceRatioSelector", option)
             ratio = describe_feature(nodemap, st, "BalanceRatio")
             if not ratio["available"] or not ratio["writable"] or ratio["type"] not in ("integer", "float"):
-                raise ValueError("Impossibile ripristinare i valori del bilanciamento del bianco.")
+                raise CameraSettingsError("Impossibile ripristinare i valori del bilanciamento del bianco.")
             ratios[option] = ratio["value"]
     finally:
         write_feature(nodemap, st, "BalanceRatioSelector", original)
     if not ratios:
-        raise ValueError("Nessun valore di bilanciamento del bianco disponibile.")
+        raise CameraSettingsError("Nessun valore di bilanciamento del bianco disponibile.")
     return {"selector": original, "ratios": ratios}
 
 
 def restore_white_balance(nodemap, st, snapshot):
     mode = describe_feature(nodemap, st, "BalanceWhiteAuto")
     if not mode["available"] or mode["value"] != "Off":
-        raise ValueError("Disattivare il bilanciamento automatico prima del ripristino.")
+        raise CameraSettingsError("Disattivare il bilanciamento automatico prima del ripristino.")
     selector = snapshot["selector"]
     try:
         for option, value in snapshot["ratios"].items():
@@ -180,24 +186,33 @@ def apply_geometry(nodemap, st, changes, center=False):
                 desired = detail["min"] + int((detail["max"] - detail["min"]) / (2 * step)) * step
             else:
                 desired = changes.get(name, original[name])
+                if isinstance(desired, bool) or not isinstance(desired, (int, float)) or not math.isfinite(desired):
+                    raise CameraSettingsError(f"Valore non valido per {name}.")
+                if detail["type"] == "integer" and not isinstance(desired, int):
+                    raise CameraSettingsError(f"{name} deve essere un numero intero.")
+                step = detail["step"] or 1
+                maximum = detail["min"] + math.floor((detail["max"] - detail["min"]) / step) * step
+                desired = min(maximum, max(detail["min"], desired))
+                desired = detail["min"] + round((desired - detail["min"]) / step) * step
+                desired = min(maximum, desired)
             if describe_feature(nodemap, st, name)["value"] != desired:
                 write_feature(nodemap, st, name, desired)
 
 
 def apply_settings(nodemap, st, changes, center=False):
     if not isinstance(changes, dict) or not changes:
-        raise ValueError("No camera settings supplied.")
+        raise CameraSettingsError("Nessuna impostazione della telecamera specificata.")
     unknown = set(changes) - set(FEATURES)
     if unknown:
-        raise ValueError(f"Unsupported camera settings: {', '.join(sorted(unknown))}")
+        raise CameraSettingsError(f"Impostazioni della telecamera non supportate: {', '.join(sorted(unknown))}.")
     frame_rate = changes.get("AcquisitionFrameRate")
     if (isinstance(frame_rate, (int, float)) and not isinstance(frame_rate, bool)
             and math.isfinite(frame_rate) and frame_rate < MIN_PREVIEW_FRAME_RATE):
-        raise ValueError(f"Frame rate minimo dell'app: {MIN_PREVIEW_FRAME_RATE} FPS.")
+        raise CameraSettingsError(f"Frame rate minimo dell'app: {MIN_PREVIEW_FRAME_RATE} FPS.")
     exposure = changes.get("ExposureTime")
     if (isinstance(exposure, (int, float)) and not isinstance(exposure, bool)
             and math.isfinite(exposure) and exposure > MAX_PREVIEW_EXPOSURE_US):
-        raise ValueError("Tempo di esposizione troppo lungo: il frame rate scenderebbe sotto 1 FPS.")
+        raise CameraSettingsError("Tempo di esposizione troppo lungo: il frame rate scenderebbe sotto 1 FPS.")
     before = describe_settings(nodemap, st)
     geometry_before = None
     previous_region_mode = None
@@ -214,7 +229,7 @@ def apply_settings(nodemap, st, changes, center=False):
         if geometry:
             current = describe_settings(nodemap, st)
             if center and any(not current[name]["available"] for name in ("Width", "Height", "OffsetX", "OffsetY")):
-                raise ValueError("Centered 1920 × 1080 region is not supported by this camera.")
+                raise CameraSettingsError("La telecamera non supporta una regione centrata di 1920 × 1080.")
             geometry_before = {
                 name: current[name]["value"] for name in GEOMETRY_FIELDS
                 if current[name]["available"]
@@ -228,12 +243,12 @@ def apply_settings(nodemap, st, changes, center=False):
         if "ExposureTime" in changes:
             rate = describe_feature(nodemap, st, "AcquisitionFrameRate")
             if rate["available"] and rate["max"] < MIN_PREVIEW_FRAME_RATE:
-                raise ValueError("Tempo di esposizione troppo lungo: il frame rate scenderebbe sotto 1 FPS.")
+                raise CameraSettingsError("Tempo di esposizione troppo lungo: il frame rate scenderebbe sotto 1 FPS.")
         if "AcquisitionFrameRate" in changes:
             detail = describe_feature(nodemap, st, "AcquisitionFrameRate")
             write_feature(nodemap, st, "AcquisitionFrameRate", limit_frame_rate(detail, frame_rate))
             applied.append("AcquisitionFrameRate")
-    except Exception as exc:
+    except Exception:
         try:
             for name in reversed(applied):
                 if name not in ("RegionSelector", "RegionMode", "AcquisitionFrameRate") and before[name]["available"]:
@@ -249,6 +264,7 @@ def apply_settings(nodemap, st, changes, center=False):
             if "AcquisitionFrameRate" in applied and before["AcquisitionFrameRate"]["available"]:
                 write_feature(nodemap, st, "AcquisitionFrameRate", before["AcquisitionFrameRate"]["value"])
         except Exception as rollback_error:
-            raise CameraRollbackError(f"{exc}; rollback failed: {rollback_error}. Check camera settings.") from exc
+            logger.exception("Impossibile ripristinare le impostazioni dopo un errore")
+            raise CameraRollbackError("Impossibile applicare o ripristinare le impostazioni. Verificare la telecamera.") from rollback_error
         raise
     return describe_settings(nodemap, st)

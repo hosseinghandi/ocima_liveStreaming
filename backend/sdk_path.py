@@ -20,7 +20,7 @@ def find_sdk_path():
             return sdk_path
     # None found
     raise SystemExit(
-        "SentechSDK v1.2 not found in standard locations.\n"
-        "Please install SentechSDK v1.2 from Omron.\n"
-        f"Checked: {', '.join(str(p.parent.parent) for p in candidate_paths)}"
+        "SentechSDK v1.2 non trovato nei percorsi standard.\n"
+        "Installare SentechSDK v1.2 di Omron.\n"
+        f"Percorsi verificati: {', '.join(str(p.parent.parent) for p in candidate_paths)}"
     )

@@ -2,11 +2,9 @@ node_modules/
 .venv/
 __pycache__/
 *.py[cod]
-frontend/dist/
 resources/
 release/
+build/
+dist/
 stapipy_manual/
 stapipy_samples/
-requirements.txt/
-update.txt/
-token.txt/

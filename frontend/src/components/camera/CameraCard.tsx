@@ -66,7 +66,6 @@ export function CameraCard({ camera, startError, busy, onStart, onStop, onExpand
           </div>
           <Button variant="ghost" size="icon-sm" aria-label={`Impostazioni ${camera.name}`} disabled={!camera.present || camera.state !== "running"} onClick={() => onSettings(camera.id)}><Settings /></Button>
         </div>
-        {startError && <p role="alert" className="basis-full text-xs text-destructive">{startError}</p>}
         {camera.warning && <p role="status" className="basis-full text-xs text-ink-secondary">{camera.warning}</p>}
       </CardHeader>
       <CardContent className="px-3">

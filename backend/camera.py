@@ -32,6 +32,7 @@ class CameraManager:
         self._attempted = set()
         self._disabled = set()
         self._recovery_attempted = set()
+        self._reconnecting = {}
         self._start_errors = {}
         self._discovery_error = None
         self._ready = False
@@ -70,6 +71,9 @@ class CameraManager:
                         or any(self._camera_details.get(key) != value for key, value in cameras.items())
                     )
                     self._camera_details.update(cameras)
+                    hidden = set(self._config.layout()[1])
+                    for identifier in (self._present - present) - self._disabled:
+                        self._mark_reconnecting(identifier)
                     self._present = present
                     self._attempted.intersection_update(present)
                     self._recovery_attempted.intersection_update(present)
@@ -77,7 +81,20 @@ class CameraManager:
                     self._ready = True
                     if changed:
                         self._notify()
-                    to_start = present - self._attempted - self._disabled
+                    to_start = {identifier for identifier in present - self._attempted - self._disabled
+                                if self._layout_key(identifier, cameras[identifier]) not in hidden}
+                    for identifier in (self._reconnecting.keys() & present) - self._disabled:
+                        if self._layout_key(identifier, cameras[identifier]) in hidden:
+                            continue
+                        stream = self._streams.get(identifier)
+                        lost_stream, sequence = self._reconnecting[identifier]
+                        if (stream is not None and stream.latest_frame() is not None
+                                and (stream is not lost_stream or stream.frame_sequence() > sequence)):
+                            self._reconnecting.pop(identifier)
+                        elif stream is None or (stream.status()["state"] in ("stopped", "error") and stream.has_exited()):
+                            to_start.add(identifier)
+                        elif stream.status()["state"] in ("stopped", "error"):
+                            to_start.discard(identifier)
                     self._attempted.update(to_start)
                 for identifier in to_start:
                     if self._stop_monitor.is_set():
@@ -96,13 +113,13 @@ class CameraManager:
                 process.start()
                 sender.close()
                 if not receiver.poll(DISCOVERY_TIMEOUT):
-                    raise RuntimeError("Camera discovery timed out.")
+                    raise RuntimeError("Tempo di attesa per la ricerca delle telecamere scaduto.")
                 try:
                     kind, result = receiver.recv()
                 except EOFError as exc:
-                    raise RuntimeError("Camera discovery process exited unexpectedly.") from exc
+                    raise RuntimeError("Il processo di ricerca delle telecamere si è interrotto in modo imprevisto.") from exc
                 if kind == "error":
-                    raise RuntimeError(f"Camera discovery failed: {result}")
+                    raise RuntimeError(f"Ricerca delle telecamere non riuscita: {result}")
                 return {
                     camera_id(info["interface_id"], info["device_id"]): info
                     for info in result
@@ -126,8 +143,10 @@ class CameraManager:
             ]
 
     def _describe_camera(self, identifier, info):
+        stream = self._streams.get(identifier)
         camera = self._describe(
-            identifier, info, self._streams.get(identifier), identifier in self._present,
+            identifier, info, stream,
+            identifier in self._present and not (stream and stream.is_disconnected()),
         )
         if identifier in self._start_errors:
             camera.update(state="error", error=self._start_errors[identifier])
@@ -138,6 +157,8 @@ class CameraManager:
             self._changed.wait_for(
                 lambda: self._version != version or self._stop_monitor.is_set(), timeout=1,
             )
+            order, hidden = self._config.layout()
+            identifiers = {self._layout_key(identifier, info): identifier for identifier, info in self._camera_details.items()}
             return {
                 "cameras": [
                     self._describe_camera(identifier, info)
@@ -146,6 +167,8 @@ class CameraManager:
                 "loading": not self._ready,
                 "error": self._discovery_error,
                 "view": self._config.view(),
+                "order": [identifiers[key] for key in order if key in identifiers],
+                "hidden": [identifiers[key] for key in hidden if key in identifiers],
             }, self._version, not self._stop_monitor.is_set()
 
     @staticmethod
@@ -164,7 +187,12 @@ class CameraManager:
             camera_lock = self._camera_locks.setdefault(identifier, threading.Lock())
         with camera_lock:
             with self._lock:
-                if automatic and (identifier not in self._present or identifier in self._disabled):
+                info = self._camera_details.get(identifier)
+                if info is not None and self._layout_key(identifier, info) in self._config.layout()[1]:
+                    if automatic:
+                        return None
+                    raise RuntimeError("La telecamera è nascosta. Renderla visibile prima di avviarla.")
+                if automatic and (self._stop_monitor.is_set() or identifier not in self._present or identifier in self._disabled):
                     return None
                 self._disabled.discard(identifier)
                 self._attempted.add(identifier)
@@ -183,27 +211,42 @@ class CameraManager:
                 key = self._camera_key(info) if info["serial_number"] else None
                 settings = self._config.camera_steps(key) if key else []
                 use_default_region = not self._config.has_saved_region(key) if key else True
-                stream = CameraStream(
-                    self._context, info["interface_id"], info["device_id"], self._notify,
-                    (lambda actual: self._config.save_default_region(key, actual)) if key else None,
-                    (lambda actual: self._config.save_camera_changes(key, {"AcquisitionFrameRate": MIN_PREVIEW_FRAME_RATE}, actual)) if key else None,
-                    settings, use_default_region, lambda: self._recover(identifier, stream), recovering,
-                )
-                stream.start()
-            except Exception as exc:
                 with self._lock:
-                    self._start_errors[identifier] = str(exc)
+                    if self._stop_monitor.is_set():
+                        return None
+                    stream = CameraStream(
+                        self._context, info["interface_id"], info["device_id"], self._notify,
+                        (lambda actual: self._config.save_default_region(key, actual)) if key else None,
+                        (lambda actual: self._config.save_camera_changes(key, {"AcquisitionFrameRate": MIN_PREVIEW_FRAME_RATE}, actual)) if key else None,
+                        (lambda actual: self._config.save_camera_defaults(key, actual)) if key else None,
+                        settings, use_default_region, self._config.modes(key), lambda: self._recover(identifier, stream), recovering,
+                    )
+                    stream.start()
+                    self._streams[identifier] = stream
                     self._notify()
-                raise
-            with self._lock:
-                self._streams[identifier] = stream
-                self._notify()
+            except Exception as exc:
+                logger.exception("Impossibile avviare la telecamera %s", identifier)
+                message = str(exc) if isinstance(exc, ValueError) else "Impossibile avviare la telecamera. Riprovare."
+                with self._lock:
+                    self._start_errors[identifier] = message
+                    self._notify()
+                raise RuntimeError(message) from exc
             return stream
+
+    def _mark_reconnecting(self, identifier):
+        if identifier not in self._reconnecting:
+            stream = self._streams.get(identifier)
+            self._reconnecting[identifier] = (stream, stream.frame_sequence() if stream else 0)
 
     def _recover(self, identifier, stream):
         with self._lock:
-            if (self._streams.get(identifier) is not stream or identifier not in self._present
-                    or identifier in self._disabled or identifier in self._recovery_attempted):
+            if (self._stop_monitor.is_set() or self._streams.get(identifier) is not stream
+                    or identifier in self._disabled):
+                return
+            if stream.is_disconnected():
+                self._mark_reconnecting(identifier)
+                return
+            if identifier not in self._present or identifier in self._recovery_attempted:
                 return
             self._recovery_attempted.add(identifier)
 
@@ -223,8 +266,11 @@ class CameraManager:
     @staticmethod
     def _camera_key(info):
         if not info["serial_number"]:
-            raise ValueError("Camera has no serial number; settings cannot be saved safely.")
+            raise ValueError("La telecamera non ha un numero di serie; impossibile salvare le impostazioni in sicurezza.")
         return f'{len(info["model"])}:{info["model"]}{info["serial_number"]}'
+
+    def _layout_key(self, identifier, info):
+        return self._camera_key(info) if info["serial_number"] else f"id:{identifier}"
 
     def settings(self, identifier):
         with self._lock:
@@ -244,7 +290,7 @@ class CameraManager:
             return stream.command("restore_white_balance" if snapshot is not None else "read_white_balance", snapshot)
 
     def apply_settings(self, identifier, changes, persist=True):
-        if not persist and set(changes) & (REGION_FIELDS | {"RegionSelector"}):
+        if not persist and set(changes) & (REGION_FIELDS | {"RegionSelector", "CenterRegion"}):
             raise ValueError("Le modifiche alla regione richiedono Applica.")
         with self._lock:
             camera_lock = self._camera_locks.setdefault(identifier, threading.Lock())
@@ -262,12 +308,32 @@ class CameraManager:
                     self._config.save_camera_changes(key, changes, actual)
                 except Exception as exc:
                     logger.exception("Camera settings applied but could not be saved")
-                    raise RuntimeError(f"Settings applied but saving failed: {exc}") from exc
+                    raise RuntimeError("Impostazioni applicate, ma il salvataggio è fallito.") from exc
             return result
 
     def set_view(self, view):
         self._config.set_view(view)
         self._notify()
+
+    def set_order(self, identifiers):
+        with self._lock:
+            if len(set(identifiers)) != len(identifiers) or any(identifier not in self._camera_details for identifier in identifiers):
+                raise ValueError("Ordine delle telecamere non valido.")
+            keys = [self._layout_key(identifier, self._camera_details[identifier]) for identifier in identifiers]
+            self._config.set_order(keys)
+            self._notify()
+
+    def set_hidden(self, identifier, hidden):
+        with self._lock:
+            info = self._camera_details.get(identifier)
+            if info is None:
+                raise KeyError(identifier)
+            self._config.set_hidden(self._layout_key(identifier, info), hidden)
+            self._notify()
+        if hidden:
+            self.stop(identifier)
+        else:
+            self.start(identifier)
 
     def stop(self, identifier):
         with self._lock:
@@ -278,6 +344,7 @@ class CameraManager:
                 if identifier not in self._camera_details:
                     raise KeyError(identifier)
                 self._disabled.add(identifier)
+                self._reconnecting.pop(identifier, None)
                 self._start_errors.pop(identifier, None)
                 self._notify()
             if stream is not None:

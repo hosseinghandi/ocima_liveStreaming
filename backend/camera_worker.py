@@ -2,11 +2,28 @@ import logging
 import math
 import time
 
-from backend.camera_settings import CameraRollbackError, FRAME_RATE_LIMIT_WARNING, FRAME_RATE_WARNING, GEOMETRY_FIELDS, REGION_FIELDS, apply_settings, capture_white_balance, describe_feature, describe_settings, limit_frame_rate, normalize_frame_rate, restore_white_balance
+from backend.camera_settings import CameraRollbackError, CameraSettingsError, FRAME_RATE_LIMIT_WARNING, FRAME_RATE_WARNING, GEOMETRY_FIELDS, REGION_FIELDS, apply_settings, capture_white_balance, describe_feature, describe_settings, limit_frame_rate, normalize_frame_rate, restore_white_balance
 
 logger = logging.getLogger(__name__)
 
 DEVICE_HEALTH_CHECK_INTERVAL = 1
+MIN_FRAME_STALL_TIMEOUT = 5
+
+
+class CameraAcquisitionError(RuntimeError):
+    pass
+
+
+def frame_stall_timeout(readings, manual_exposure):
+    timeout = MIN_FRAME_STALL_TIMEOUT
+    for name in ("AcquisitionFrameRate", "AcquisitionFrameRateMax"):
+        rate = readings.get(name)
+        if isinstance(rate, (int, float)) and not isinstance(rate, bool) and math.isfinite(rate) and rate > 0:
+            timeout = max(timeout, 3 / rate)
+    exposure = readings.get("ExposureTime", manual_exposure)
+    if isinstance(exposure, (int, float)) and not isinstance(exposure, bool) and math.isfinite(exposure) and exposure > 0:
+        timeout = max(timeout, 3 * exposure / 1_000_000)
+    return timeout
 
 
 def discover(sender):
@@ -19,24 +36,17 @@ def discover(sender):
             system.update_interface_list()
             cameras = []
             for index in range(system.interface_count):
-                try:
-                    interface = system.get_interface(index)
-                    interface.update_device_list()
-                except st.PyStError:
-                    logger.exception("Could not scan camera interface %s", index)
-                    continue
+                interface = system.get_interface(index)
+                interface.update_device_list()
                 for device_index in range(interface.device_count):
-                    try:
-                        info = interface.get_device_info(device_index)
-                        cameras.append({
-                            "interface_id": interface.info.interface_id,
-                            "device_id": info.device_id,
-                            "name": info.display_name,
-                            "serial_number": info.serial_number,
-                            "model": info.model,
-                        })
-                    except st.PyStError:
-                        logger.exception("Could not inspect camera %s on interface %s", device_index, index)
+                    info = interface.get_device_info(device_index)
+                    cameras.append({
+                        "interface_id": interface.info.interface_id,
+                        "device_id": info.device_id,
+                        "name": info.display_name,
+                        "serial_number": info.serial_number,
+                        "model": info.model,
+                    })
         finally:
             system.release()
         sender.send(("result", cameras))
@@ -47,7 +57,7 @@ def discover(sender):
         sender.close()
 
 
-def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use_default_region):
+def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use_default_region, modes):
     device = None
     stream = None
     system = None
@@ -69,16 +79,44 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
                 interface = candidate
                 break
         if interface is None:
-            raise RuntimeError("Camera interface not found.")
+            raise CameraAcquisitionError("Interfaccia della telecamera non trovata.")
         interface.update_device_list()
         device = interface.create_device_by_id(device_id)
         nodemap = device.remote_port.nodemap
+        modes = dict(modes)
+
+        def settings_with_modes():
+            result = describe_settings(nodemap, st)
+            for name, value in modes.items():
+                result[name] = {"available": True, "writable": True, "type": "boolean", "value": value}
+            return result
+
+        def set_max_rate():
+            detail = describe_feature(nodemap, st, "AcquisitionFrameRate")
+            if not detail["available"] or detail["type"] not in ("integer", "float"):
+                return
+            enable = describe_feature(nodemap, st, "AcquisitionFrameRateEnable")
+            if enable["available"] and enable["type"] == "boolean" and not enable["value"]:
+                apply_settings(nodemap, st, {"AcquisitionFrameRateEnable": True})
+                detail = describe_feature(nodemap, st, "AcquisitionFrameRate")
+            maximum = limit_frame_rate(detail, detail["max"] + 1)
+            if not math.isclose(detail["value"], maximum, rel_tol=1e-6, abs_tol=1e-6):
+                apply_settings(nodemap, st, {"AcquisitionFrameRate": maximum})
+
+        balance = describe_feature(nodemap, st, "BalanceWhiteAuto")
+        if (not any("BalanceWhiteAuto" in changes for changes in saved_settings)
+                and balance["available"] and balance["type"] == "enum" and "Off" in balance["options"]):
+            try:
+                apply_settings(nodemap, st, {"BalanceWhiteAuto": "Off"})
+            except (st.PyStError, CameraSettingsError):
+                logger.exception("Impossibile disattivare il bilanciamento automatico del bianco")
+                sender.send(("settings_warning", ("balance", "Impossibile disattivare il bilanciamento automatico del bianco.")))
         for changes in saved_settings:
             changes, corrected = normalize_frame_rate(changes)
             rate = changes.get("AcquisitionFrameRate")
             other_changes = {name: value for name, value in changes.items() if name != "AcquisitionFrameRate"}
             if other_changes:
-                apply_settings(nodemap, st, other_changes)
+                apply_settings(nodemap, st, other_changes, center=modes["CenterRegion"])
             if "AcquisitionFrameRate" in changes:
                 detail = describe_feature(nodemap, st, "AcquisitionFrameRate")
                 requested_rate = rate
@@ -95,12 +133,27 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
                 changes["RegionMode"] = "On"
             actual = apply_settings(nodemap, st, changes, center=True)
             sender.send(("default_region", actual))
+        max_rate_failed = False
+        if modes["MaxFrameRate"]:
+            try:
+                set_max_rate()
+            except (st.PyStError, CameraSettingsError):
+                logger.exception("Impossibile impostare il frame rate massimo")
+                max_rate_failed = True
+                sender.send(("settings_warning", ("rate", "Impossibile impostare il frame rate massimo.")))
+        sender.send(("initial_settings", settings_with_modes()))
         rate = describe_feature(nodemap, st, "AcquisitionFrameRate")
         if rate["available"]:
             changes, corrected = normalize_frame_rate({"AcquisitionFrameRate": rate["value"]})
             if corrected:
                 actual = apply_settings(nodemap, st, changes)
                 sender.send(("corrected_rate", actual))
+        try:
+            exposure = describe_feature(nodemap, st, "ExposureTime", values_only=True)
+            manual_exposure = exposure.get("value") if exposure["available"] else None
+        except st.PyStError:
+            logger.exception("Could not read camera exposure for frame monitoring")
+            manual_exposure = None
         converter = st.create_converter(st.EStConverterType.PixelFormat)
         converter.destination_pixel_format = st.EStPixelFormatNamingConvention.BGR8
         stream = device.create_datastream()
@@ -109,11 +162,15 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
         device.acquisition_start()
         device_started = True
         previous_automatic = None
+        max_rate_checked = time.monotonic()
         sender.send(("state", ("running", None)))
         metrics_started = time.monotonic()
         metrics_frames = 0
         automatic_started = 0
         health_checked = time.monotonic() - DEVICE_HEALTH_CHECK_INTERVAL
+        last_frame = time.monotonic()
+        last_loss_check = 0
+        frame_stalled = False
         previous_automatic = None
 
         while True:
@@ -123,8 +180,16 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
                 health_checked = time.monotonic()
                 if not stream.is_grabbing:
                     break
-                if device.is_device_lost:
-                    raise RuntimeError("Camera disconnected.")
+            now = time.monotonic()
+            if now - last_frame >= frame_stall_timeout(previous_automatic or {}, manual_exposure):
+                if not frame_stalled:
+                    frame_stalled = True
+                    sender.send(("frame_stalled", True))
+                if now - last_loss_check >= DEVICE_HEALTH_CHECK_INTERVAL:
+                    last_loss_check = now
+                    if device.is_device_lost:
+                        sender.send(("device_lost", True))
+                        raise CameraAcquisitionError("Telecamera scollegata.")
             if time.monotonic() - automatic_started >= 0.25:
                 automatic_started = time.monotonic()
                 try:
@@ -149,14 +214,26 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
                 if automatic != previous_automatic:
                     sender.send(("automatic", automatic))
                     previous_automatic = automatic
+            if modes["MaxFrameRate"] and time.monotonic() - max_rate_checked >= (30 if max_rate_failed else 5):
+                max_rate_checked = time.monotonic()
+                try:
+                    set_max_rate()
+                    if max_rate_failed:
+                        max_rate_failed = False
+                        sender.send(("settings_warning", ("rate", None)))
+                except (st.PyStError, CameraSettingsError):
+                    logger.exception("Impossibile aggiornare il frame rate massimo")
+                    if not max_rate_failed:
+                        max_rate_failed = True
+                        sender.send(("settings_warning", ("rate", "Impossibile impostare il frame rate massimo.")))
             if commands.poll():
                 identifier, action, changes = commands.recv()
                 if action == "read":
                     try:
-                        sender.send(("response", (identifier, True, describe_settings(nodemap, st))))
-                    except Exception as exc:
+                        sender.send(("response", (identifier, True, settings_with_modes())))
+                    except Exception:
                         logger.exception("Could not read camera settings")
-                        sender.send(("response", (identifier, False, str(exc))))
+                        sender.send(("response", (identifier, False, "Impossibile leggere le impostazioni della telecamera.")))
                 elif action in ("read_white_balance", "restore_white_balance"):
                     try:
                         if action == "read_white_balance":
@@ -167,10 +244,27 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
                         sender.send(("response", (identifier, True, result)))
                     except Exception as exc:
                         logger.exception("Could not handle white balance")
-                        sender.send(("response", (identifier, False, str(exc))))
+                        message = str(exc) if isinstance(exc, CameraSettingsError) else "Impossibile gestire il bilanciamento del bianco."
+                        sender.send(("response", (identifier, False, message)))
                 elif action == "apply":
                     changes, corrected = normalize_frame_rate(changes)
-                    pause = bool(set(changes) & (GEOMETRY_FIELDS | REGION_FIELDS | {"RegionSelector"}))
+                    requested_modes = {name: changes[name] for name in modes if name in changes}
+                    if any(not isinstance(value, bool) for value in requested_modes.values()):
+                        sender.send(("response", (identifier, False, "Modalità della telecamera non valida.")))
+                        continue
+                    camera_changes = {name: value for name, value in changes.items() if name not in modes}
+                    center = requested_modes.get("CenterRegion", modes["CenterRegion"])
+                    if requested_modes.get("CenterRegion") and not modes["CenterRegion"]:
+                        geometry = describe_settings(nodemap, st)
+                        for name in ("Width", "Height"):
+                            if geometry[name]["available"]:
+                                camera_changes.setdefault(name, geometry[name]["value"])
+                    if not center and set(camera_changes) & {"Width", "Height"}:
+                        geometry = describe_settings(nodemap, st)
+                        for name in ("OffsetX", "OffsetY"):
+                            if geometry[name]["available"]:
+                                camera_changes.setdefault(name, geometry[name]["value"])
+                    pause = bool(set(camera_changes) & (GEOMETRY_FIELDS | REGION_FIELDS | {"RegionSelector"}))
                     if pause:
                         device.acquisition_stop()
                         device_started = False
@@ -178,30 +272,47 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
                         stream_started = False
                         sender.send(("state", ("starting", None)))
                     try:
-                        result = apply_settings(nodemap, st, changes)
+                        if camera_changes:
+                            apply_settings(nodemap, st, camera_changes, center=center)
+                        if requested_modes.get("MaxFrameRate"):
+                            set_max_rate()
+                        modes.update(requested_modes)
+                        if "MaxFrameRate" in requested_modes:
+                            max_rate_failed = False
+                            sender.send(("settings_warning", ("rate", None)))
+                        if "BalanceWhiteAuto" in camera_changes:
+                            sender.send(("settings_warning", ("balance", None)))
+                        result = settings_with_modes()
                         response = (True, result)
                     except CameraRollbackError as exc:
                         sender.send(("response", (identifier, False, str(exc))))
                         raise
                     except Exception as exc:
                         logger.exception("Could not apply camera settings")
-                        response = (False, str(exc))
+                        response = (False, str(exc) if isinstance(exc, CameraSettingsError) else "Impossibile applicare le impostazioni della telecamera.")
                     finally:
                         if pause:
                             stream.start_acquisition()
                             stream_started = True
                             device.acquisition_start()
                             device_started = True
+                            last_frame = time.monotonic()
+                            if frame_stalled:
+                                frame_stalled = False
+                                sender.send(("frame_stalled", False))
                             sender.send(("state", ("running", None)))
                     if pause and response[0]:
                         try:
-                            response = (True, describe_settings(nodemap, st))
-                        except Exception as exc:
+                            response = (True, settings_with_modes())
+                        except Exception:
                             logger.exception("Could not read settings after applying them")
-                            response = (False, f"Settings were applied but could not be read back: {exc}")
+                            response = (False, "Impostazioni applicate, ma impossibile leggere i valori aggiornati.")
                     if response[0]:
                         warning = FRAME_RATE_WARNING if corrected else None
                         requested = changes.get("AcquisitionFrameRate")
+                        actual_exposure = response[1].get("ExposureTime", {})
+                        if actual_exposure.get("available"):
+                            manual_exposure = actual_exposure["value"]
                         actual_rate = response[1].get("AcquisitionFrameRate", {})
                         if actual_rate.get("available") and actual_rate.get("type") in ("integer", "float"):
                             readings = dict(previous_automatic or {})
@@ -218,7 +329,7 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
                         response = (True, {"settings": response[1], "warning": warning})
                     sender.send(("response", (identifier, *response)))
                 else:
-                    sender.send(("response", (identifier, False, f"Unknown camera command: {action}")))
+                    sender.send(("response", (identifier, False, f"Comando della telecamera sconosciuto: {action}.")))
             buffer = stream.retrieve_buffer(1000, st.EStTimeoutHandling.Return)
             if buffer is None:
                 continue
@@ -226,12 +337,18 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
                 if not buffer.info.is_image_present:
                     logger.warning("Camera buffer does not contain an image.")
                     continue
+                last_frame = time.monotonic()
+                if frame_stalled:
+                    frame_stalled = False
+                    sender.send(("frame_stalled", False))
+                    metrics_started = last_frame
+                    metrics_frames = 0
                 image = converter.convert(buffer.get_image())
                 pixels = np.frombuffer(image.get_image_data(), np.uint8)
                 pixels = pixels.reshape(image.height, image.width, 3)
                 success, encoded = cv2.imencode(".jpg", pixels)
                 if not success:
-                    raise RuntimeError("JPEG encoding failed.")
+                    raise CameraAcquisitionError("Impossibile codificare il fotogramma JPEG.")
                 sender.send(("frame", encoded.tobytes()))
                 metrics_frames += 1
                 elapsed = time.monotonic() - metrics_started
@@ -243,10 +360,10 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
                     metrics_started = time.monotonic()
                     metrics_frames = 0
         if not stop.is_set():
-            raise RuntimeError("Camera acquisition stopped unexpectedly.")
+            raise CameraAcquisitionError("L'acquisizione della telecamera si è interrotta in modo imprevisto.")
     except Exception as exc:
         logger.exception("Camera acquisition failed")
-        failure = str(exc)
+        failure = str(exc) if isinstance(exc, (CameraAcquisitionError, CameraSettingsError, CameraRollbackError)) else "Errore durante l'acquisizione della telecamera. Verificare la connessione e riprovare."
         sender.send(("state", ("error", failure)))
     finally:
         for operation, enabled in (
@@ -259,10 +376,10 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
             if enabled:
                 try:
                     operation()
-                except Exception as exc:
+                except Exception:
                     logger.exception("Camera cleanup failed")
                     if failure is None:
-                        failure = str(exc)
+                        failure = "Impossibile arrestare correttamente la telecamera."
                         sender.send(("state", ("error", failure)))
         if failure is None:
             sender.send(("state", ("stopped", None)))

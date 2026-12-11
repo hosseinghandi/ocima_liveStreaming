@@ -10,11 +10,12 @@ from backend.service import app
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--control-port", type=int, required=True)
     args = parser.parse_args()
     server = uvicorn.Server(uvicorn.Config(
-        app, host="127.0.0.1", port=args.port, ws="websockets-sansio",
+        app, host=args.host, port=args.port, ws="websockets-sansio",
         ws_per_message_deflate=False,
     ))
     control = socket.create_connection(("127.0.0.1", args.control_port), timeout=10)

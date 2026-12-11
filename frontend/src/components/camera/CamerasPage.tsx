@@ -5,7 +5,7 @@ import { CameraSettingsDialog } from "./CameraSettingsDialog"
 import { useCameras } from "@/hooks/useCameras"
 
 export function CamerasPage({ state }: { state: ReturnType<typeof useCameras> }) {
-  const { cameras, hidden, busy, loading, error, startErrors, start, stop, view, viewError } = state
+  const { cameras, hidden, busy, loading, startErrors, start, stop, view } = state
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [settingsId, setSettingsId] = useState<string | null>(null)
   const visible = cameras.filter((camera) => !hidden.includes(camera.id))
@@ -19,12 +19,6 @@ export function CamerasPage({ state }: { state: ReturnType<typeof useCameras> })
 
   return (
     <section className="space-y-4">
-      {error && (
-        <p className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-2 text-sm text-destructive">
-          {error}
-        </p>
-      )}
-      {viewError && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-2 text-sm text-destructive">{viewError}</p>}
       <CameraGrid cameras={visible} loading={loading} startErrors={startErrors} busy={busy} hasHidden={cameras.length > 0 && visible.length === 0} onStart={start} onStop={stop} onExpand={setSelectedId} onSettings={setSettingsId} view={view} />
       {selectedCamera && <CameraDialog camera={selectedCamera} onClose={() => setSelectedId(null)} />}
       {settingsCamera && <CameraSettingsDialog camera={settingsCamera} onClose={() => setSettingsId(null)} />}

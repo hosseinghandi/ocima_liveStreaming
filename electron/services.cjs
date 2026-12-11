@@ -7,6 +7,7 @@ const path = require("node:path")
 
 const root = path.resolve(__dirname, "..")
 const frontend = path.join(root, "frontend")
+const appPort = 3020
 const children = []
 let shuttingDown = false
 let viteCache
@@ -20,6 +21,16 @@ function availablePort() {
     server.listen(0, "127.0.0.1", () => {
       const { port } = server.address()
       server.close(() => resolve(port))
+    })
+  })
+}
+
+function checkAppPort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer()
+    server.once("error", (error) => reject(new Error(`Impossibile usare la porta ${appPort}: ${error.message}`)))
+    server.listen({ port: appPort, host: "0.0.0.0", exclusive: true }, () => {
+      server.close((error) => error ? reject(error) : resolve())
     })
   })
 }
@@ -77,6 +88,7 @@ function waitFor(url, child) {
 }
 
 async function startServices(onFailure, userData, isPackaged = false) {
+  await checkAppPort()
   controlServer = net.createServer((socket) => {
     if (controlSocket) { socket.destroy(); return }
     controlSocket = socket
@@ -89,14 +101,13 @@ async function startServices(onFailure, userData, isPackaged = false) {
     controlServer.listen(0, "127.0.0.1", resolve)
   })
   const controlPort = controlServer.address().port
-  const backendPort = await availablePort()
-  let frontendPort = await availablePort()
-  while (frontendPort === backendPort) frontendPort = await availablePort()
+  let backendPort = isPackaged ? appPort : await availablePort()
+  while (!isPackaged && backendPort === appPort) backendPort = await availablePort()
   const backendExecutable = isPackaged
     ? path.join(process.resourcesPath, "backend", "ocima-backend.exe")
     : path.join(root, ".venv", "Scripts", "python.exe")
   const backendArgs = isPackaged
-    ? ["--port", String(backendPort), "--control-port", String(controlPort)]
+    ? ["--host", "0.0.0.0", "--port", String(backendPort), "--control-port", String(controlPort)]
     : ["-m", "backend.desktop", "--port", String(backendPort), "--control-port", String(controlPort)]
   const backend = launch("Backend", backendExecutable, backendArgs, {
     cwd: isPackaged ? userData : root,
@@ -110,11 +121,12 @@ async function startServices(onFailure, userData, isPackaged = false) {
   if (shuttingDown) throw new Error("Avvio interrotto.")
   if (isPackaged) return `http://127.0.0.1:${backendPort}`
   viteCache = fs.mkdtempSync(path.join(os.tmpdir(), "ocima-vite-"))
-  const vite = launch("Frontend", process.execPath, [path.join(frontend, "node_modules", "vite", "bin", "vite.js"), "--host", "127.0.0.1", "--port", String(frontendPort), "--strictPort", "--bypass-lock"], {
+  const viteEntry = path.join(path.dirname(require.resolve("vite/package.json", { paths: [frontend] })), "bin", "vite.js")
+  const vite = launch("Frontend", process.execPath, [viteEntry, "--host", "0.0.0.0", "--port", String(appPort), "--strictPort", "--bypass-lock"], {
     cwd: frontend,
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", OCIMA_BACKEND_PORT: String(backendPort), OCIMA_VITE_CACHE: viteCache },
   }, onFailure)
-  const url = `http://127.0.0.1:${frontendPort}`
+  const url = `http://127.0.0.1:${appPort}`
   await waitFor(`${url}/`, vite)
   return url
 }
