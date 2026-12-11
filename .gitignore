@@ -8,3 +8,5 @@ build/
 dist/
 stapipy_manual/
 stapipy_samples/
+requirements.txt
+README.md

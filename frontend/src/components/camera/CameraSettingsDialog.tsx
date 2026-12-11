@@ -113,7 +113,7 @@ function RangeControl({ name, label, feature, value, displayValue, displayMaximu
 export function CameraSettingsDialog({ camera, onClose }: { camera: Camera; onClose: () => void }) {
   const live = camera.present && camera.state === "running"
   const liveRate = live ? camera.automatic?.AcquisitionFrameRate : undefined
-  const { settings, draft, error, warning, busy: saving, restoreFailed, ratePending, change, apply, close, reload } = useCameraSettings(camera.id, onClose, liveRate)
+  const { settings, draft, error, warning, busy: saving, restoreFailed, change, apply, close, reload } = useCameraSettings(camera.id, onClose)
 
   function auto(name: string) {
     return settings ? valueOf(settings, draft, name) : undefined
@@ -177,7 +177,7 @@ export function CameraSettingsDialog({ camera, onClose }: { camera: Camera; onCl
                       </label>
                       <Switch id="setting-MaxFrameRate" checked={maximumRate} disabled={saving || !rate?.available} onCheckedChange={(value) => change("MaxFrameRate", value)} />
                     </div>
-                    <RangeControl name="AcquisitionFrameRate" label="Frame rate" unit="FPS" feature={rateFeature} value={(ratePending ? draft.AcquisitionFrameRate : liveRate) ?? valueOf(settings, draft, "AcquisitionFrameRate")} displayValue={maximumRate ? liveRate ?? null : undefined} displayMaximum={maximumRate ? undefined : rateMax ?? null} disabled={saving || auto("MaxFrameRate") !== false || (!!settings.AcquisitionFrameRate?.available && !settings.AcquisitionFrameRate.writable && !(settings.AcquisitionFrameRateEnable?.available && settings.AcquisitionFrameRateEnable.type === "boolean" && !settings.AcquisitionFrameRateEnable.value && settings.AcquisitionFrameRateEnable.writable))} onChange={(value) => change("AcquisitionFrameRate", value)} />
+                    <RangeControl name="AcquisitionFrameRate" label="Frame rate" unit="FPS" feature={rateFeature} value={maximumRate ? liveRate ?? valueOf(settings, draft, "AcquisitionFrameRate") : valueOf(settings, draft, "AcquisitionFrameRate")} displayValue={maximumRate ? liveRate ?? null : undefined} displayMaximum={maximumRate ? undefined : rateMax ?? null} disabled={saving || auto("MaxFrameRate") !== false || (!!settings.AcquisitionFrameRate?.available && !settings.AcquisitionFrameRate.writable && !(settings.AcquisitionFrameRateEnable?.available && settings.AcquisitionFrameRateEnable.type === "boolean" && !settings.AcquisitionFrameRateEnable.value && settings.AcquisitionFrameRateEnable.writable))} onChange={(value) => change("AcquisitionFrameRate", value)} />
                     <div className="border-t border-border pt-1">
                       <AutoControl name="ExposureAuto" label="Esposizione automatica" feature={settings.ExposureAuto} value={auto("ExposureAuto")} currentValue={exposureAuto ? exposure ?? null : undefined} unit="µs" disabled={saving} onChange={(value) => change("ExposureAuto", value)} />
                       <RangeControl name="ExposureTime" label="Tempo di esposizione" unit="µs" logarithmic feature={settings.ExposureTime} value={exposureAuto ? exposure ?? valueOf(settings, draft, "ExposureTime") : valueOf(settings, draft, "ExposureTime")} displayValue={exposureAuto ? exposure ?? null : undefined} disabled={manualDisabled("ExposureTime", "ExposureAuto")} onChange={(value) => change("ExposureTime", value)} />

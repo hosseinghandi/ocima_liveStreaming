@@ -6,10 +6,11 @@ import { Button } from "@/components/ui/button"
 import { useCameras } from "@/hooks/useCameras"
 
 export function Navbar({ state }: { state: ReturnType<typeof useCameras> }) {
-  const { cameras, busy, view, changeView, refresh, refreshing } = state
+  const { cameras, hidden, busy, view, changeView, refresh, refreshing } = state
   const [orderOpen, setOrderOpen] = useState(false)
   const connected = cameras.filter((camera) => camera.present).length
   const streaming = cameras.filter((camera) => camera.present && camera.state === "running").length
+  const hiddenCount = cameras.filter((camera) => camera.present && hidden.includes(camera.id)).length
   return (
     <header className="border-b border-white/10 bg-sidebar">
       <nav aria-label="Navigazione principale" className="mx-auto flex min-h-20 max-w-[1800px] flex-wrap items-center gap-4 px-4 py-1 text-white sm:px-8">
@@ -19,7 +20,7 @@ export function Navbar({ state }: { state: ReturnType<typeof useCameras> }) {
           Live Streaming
         </span>
         <span className="text-xs text-sidebar-muted">
-          {connected} connesse · {streaming} in diretta
+          {`${connected} connesse · ${streaming} in diretta${hiddenCount > 0 ? ` · ${hiddenCount} nascoste` : ""}`}
         </span>
         </div>
         <div className="ml-auto flex flex-row justify-center items-center gap-1" aria-label="Vista telecamere">
@@ -27,7 +28,7 @@ export function Navbar({ state }: { state: ReturnType<typeof useCameras> }) {
             <RefreshCw className={refreshing ? "animate-spin" : ""} /> Aggiorna
           </Button>
           <Button variant="ghost" size="sm" className="text-white" onClick={() => setOrderOpen(true)}>
-            <SlidersHorizontal /> Ordina telecamere
+            <SlidersHorizontal /> Gestisci telecamere
           </Button>
           <Button variant="ghost" size="icon-sm" className={view === "grid" ? "bg-white/20 text-white" : "text-white"} aria-label="Vista griglia" aria-pressed={view === "grid"} onClick={() => changeView("grid")}><Grid2X2 /></Button>
           <Button variant="ghost" size="icon-sm" className={view === "list" ? "bg-white/20 text-white" : "text-white"} aria-label="Vista elenco" aria-pressed={view === "list"} onClick={() => changeView("list")}><List /></Button>

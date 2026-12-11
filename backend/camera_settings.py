@@ -11,6 +11,11 @@ FEATURES = (
 REGION_FIELDS = frozenset(("RegionMode", "Width", "Height", "OffsetX", "OffsetY"))
 GEOMETRY_FIELDS = frozenset(("Width", "Height", "OffsetX", "OffsetY"))
 WHITE_BALANCE_FIELDS = frozenset(("BalanceRatioSelector", "BalanceRatio"))
+AUTOMATIC_CONTROLS = {
+    "ExposureAuto": "Esposizione automatica",
+    "GainAuto": "Guadagno automatico",
+    "BalanceWhiteAuto": "Bilanciamento automatico del bianco",
+}
 MIN_PREVIEW_FRAME_RATE = 1
 MAX_PREVIEW_EXPOSURE_US = 1_000_000 / MIN_PREVIEW_FRAME_RATE
 FRAME_RATE_WARNING = "Il frame rate non può essere inferiore a 1 FPS; è stato impostato a 1 FPS."
@@ -47,6 +52,24 @@ def limit_frame_rate(detail, value):
             raise CameraSettingsError("Il frame rate massimo della telecamera è inferiore a 1 FPS; ridurre il tempo di esposizione.")
         return maximum
     return value
+
+
+def manual_midpoint(name, detail):
+    if not detail.get("available") or detail.get("type") not in ("integer", "float"):
+        return None
+    minimum = max(detail["min"], detail.get("application_min", detail["min"]))
+    maximum = min(detail["max"], detail.get("application_max", detail["max"]))
+    step = detail["step"] or (1 if detail["type"] == "integer" else None)
+    if step:
+        minimum = detail["min"] + math.ceil((minimum - detail["min"]) / step - 1e-9) * step
+        maximum = detail["min"] + math.floor((maximum - detail["min"]) / step + 1e-9) * step
+    if minimum > maximum:
+        return None
+    value = math.sqrt(minimum) * math.sqrt(maximum) if name == "ExposureTime" and minimum > 0 else minimum + (maximum - minimum) / 2
+    if step:
+        value = minimum + math.floor((value - minimum) / step + 0.5) * step
+        value = min(maximum, value)
+    return int(value) if detail["type"] == "integer" else value
 
 
 def describe_feature(nodemap, st, name, *, values_only=False):

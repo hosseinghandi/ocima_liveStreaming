@@ -1,11 +1,14 @@
 import copy
 import json
+import math
 import os
 import tempfile
 import threading
 from pathlib import Path
 
-from backend.camera_settings import REGION_FIELDS
+from backend.camera_settings import AUTOMATIC_CONTROLS, REGION_FIELDS
+
+MANUAL_FIELDS = ("AcquisitionFrameRate", "ExposureTime", "Gain")
 
 
 class ConfigStore:
@@ -16,16 +19,14 @@ class ConfigStore:
             with self.path.open(encoding="utf-8") as file:
                 self._data = json.load(file)
         except FileNotFoundError:
-            self._data = {"version": 2, "view": "grid", "cameras": {}, "order": [], "hidden": []}
+            self._save({"version": 3, "view": "grid", "cameras": {}, "order": [], "hidden": []})
         if (
             not isinstance(self._data, dict)
-            or self._data.get("version") not in (1, 2)
+            or self._data.get("version") != 3
             or self._data.get("view") not in ("grid", "list")
             or not isinstance(self._data.get("cameras"), dict)
         ):
             raise ValueError(f"Configurazione dell'applicazione non valida: {self.path}")
-        if self._data["version"] == 1:
-            self._save({"version": 2, "view": self._data["view"], "cameras": {}, "order": [], "hidden": []})
         if any(not isinstance(self._data.get(name), list) or
                any(not isinstance(item, str) for item in self._data[name])
                for name in ("order", "hidden")):
@@ -63,15 +64,34 @@ class ConfigStore:
             raise ValueError(f"Modalità salvate della telecamera non valide: {key}")
         return {"MaxFrameRate": modes.get("MaxFrameRate", True), "CenterRegion": modes.get("CenterRegion", True)}
 
-    def save_camera_defaults(self, key, actual):
+    def manual_values(self, key):
+        settings = self.camera(key)
+        values = settings.get("manual_values", {})
+        features = settings.get("features", {})
+        if not isinstance(values, dict) or not isinstance(features, dict):
+            raise ValueError(f"Valori manuali della telecamera non validi: {key}")
+        values = {name: values.get(name, features.get(name)) for name in MANUAL_FIELDS}
+        values = {name: value for name, value in values.items() if value is not None}
+        if any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) for value in values.values()):
+            raise ValueError(f"Valori manuali della telecamera non validi: {key}")
+        return values
+
+    def save_camera_defaults(self, key, initial):
         with self._lock:
             settings = self.camera(key)
+            actual = initial["settings"]
             modes = settings.setdefault("modes", {})
             modes.setdefault("MaxFrameRate", True)
             modes.setdefault("CenterRegion", True)
-            balance = actual.get("BalanceWhiteAuto", {})
-            if balance.get("available") and balance.get("value") == "Off":
-                settings.setdefault("features", {}).setdefault("BalanceWhiteAuto", "Off")
+            for name in AUTOMATIC_CONTROLS:
+                feature = actual.get(name, {})
+                if feature.get("available") and feature.get("value") == "Continuous":
+                    settings.setdefault("features", {}).setdefault(name, "Continuous")
+                elif name == "GainAuto" and feature.get("available") and feature.get("value") == "Off":
+                    settings.setdefault("features", {}).setdefault(name, "Off")
+            manual = settings.setdefault("manual_values", {})
+            for name, value in initial["manual_values"].items():
+                manual.setdefault(name, value)
             cameras = {**self._data["cameras"], key: settings}
             self._save({**self._data, "cameras": cameras})
 
@@ -94,6 +114,7 @@ class ConfigStore:
         with self._lock:
             settings = self.camera(key)
             features = settings.setdefault("features", {})
+            manual_values = settings.setdefault("manual_values", self.manual_values(key))
             regions = settings.setdefault("regions", {})
             selected = actual["RegionSelector"]
             region = selected["value"] if selected["available"] else ""
@@ -104,15 +125,14 @@ class ConfigStore:
                     continue
                 if name in ("MaxFrameRate", "CenterRegion"):
                     settings.setdefault("modes", {})[name] = changes[name]
-                    if name == "MaxFrameRate" and not changes[name]:
-                        for feature_name in ("AcquisitionFrameRate", "AcquisitionFrameRateEnable"):
-                            feature = actual.get(feature_name, {})
-                            if feature.get("available"):
-                                features[feature_name] = feature["value"]
                     continue
                 value = actual[name]
                 if not value["available"]:
                     raise ValueError(f"Impossibile rileggere l'impostazione applicata: {name}.")
+                if name in MANUAL_FIELDS:
+                    manual_values[name] = value["value"]
+                    features.pop(name, None)
+                    continue
                 target = regions.setdefault(region, {}) if name in REGION_FIELDS else features
                 if changes[name] == "Once" and value["type"] == "enum":
                     if "Off" in value["options"]:
@@ -126,13 +146,8 @@ class ConfigStore:
                 for name in ("Width", "Height", "OffsetX", "OffsetY"):
                     if actual[name]["available"]:
                         target[name] = actual[name]["value"]
-            for auto, manual in (("ExposureAuto", "ExposureTime"), ("GainAuto", "Gain")):
-                if auto in changes and actual[auto]["available"] and actual[auto]["value"] == "Off" and actual[manual]["available"]:
-                    features[manual] = actual[manual]["value"]
-            if features.get("ExposureAuto") not in (None, "Off"):
-                features.pop("ExposureTime", None)
-            if features.get("GainAuto") not in (None, "Off"):
-                features.pop("Gain", None)
+            for name in MANUAL_FIELDS:
+                features.pop(name, None)
             cameras = {**self._data["cameras"], key: settings}
             self._save({**self._data, "cameras": cameras})
 
@@ -158,8 +173,9 @@ class ConfigStore:
             if not isinstance(selected, str):
                 raise ValueError(f"Regione selezionata non valida: {key}")
             steps.append({"RegionSelector": selected})
-        if settings.get("features"):
-            steps.append(settings["features"])
+        features = {name: value for name, value in settings.get("features", {}).items() if name not in MANUAL_FIELDS}
+        if features:
+            steps.append(features)
         return steps
 
     def has_saved_region(self, key):

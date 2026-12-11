@@ -11,7 +11,7 @@ COMMAND_TIMEOUT = 20
 
 
 class CameraStream:
-    def __init__(self, context, interface_id, device_id, on_state_change, on_default_region, on_corrected_rate, on_defaults, settings, use_default_region, modes, on_unexpected_exit, recovering=False):
+    def __init__(self, context, interface_id, device_id, on_state_change, on_default_region, on_corrected_rate, on_defaults, settings, use_default_region, modes, manual_values, on_unexpected_exit, recovering=False):
         self._condition = threading.Condition()
         self._state = "starting"
         self._error = None
@@ -42,7 +42,7 @@ class CameraStream:
         command_receiver, self._command_sender = context.Pipe(duplex=False)
         self._command_receiver = command_receiver
         self._process = context.Process(
-            target=acquire, args=(sender, command_receiver, self._stop, interface_id, device_id, settings, use_default_region, modes),
+            target=acquire, args=(sender, command_receiver, self._stop, interface_id, device_id, settings, use_default_region, modes, manual_values),
             daemon=True,
         )
         self._reader = threading.Thread(target=self._read, daemon=True)
@@ -70,7 +70,7 @@ class CameraStream:
                         callback(value)
                     except Exception:
                         logger.exception("Could not save startup camera settings")
-                        self._startup_error = f"Camera settings applied but saving failed: {exc}"
+                        self._startup_error = "Impostazioni della telecamera applicate, ma il salvataggio è fallito."
                         self._stop.set()
                 with self._condition:
                     if kind == "frame":

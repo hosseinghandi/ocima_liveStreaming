@@ -24,7 +24,7 @@ function typedValue(settings: CameraSettings, name: string, raw: string | boolea
   return value
 }
 
-export function useCameraSettings(cameraId: string, onClose: () => void, liveRate: number | undefined) {
+export function useCameraSettings(cameraId: string, onClose: () => void) {
   const { showError } = useToast()
   const [settings, setSettings] = useState<CameraSettings | null>(null)
   const [draft, setDraft] = useState<Draft>({})
@@ -32,7 +32,6 @@ export function useCameraSettings(cameraId: string, onClose: () => void, liveRat
   const [warning, setWarning] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [restoreFailed, setRestoreFailed] = useState(false)
-  const [ratePending, setRatePending] = useState(false)
   const [reload, setReload] = useState(0)
   const baseline = useRef<CameraSettings | null>(null)
   const current = useRef<CameraSettings | null>(null)
@@ -43,14 +42,7 @@ export function useCameraSettings(cameraId: string, onClose: () => void, liveRat
   const running = useRef<Promise<void> | null>(null)
   const active = useRef(false)
   const busyRef = useRef(false)
-  const ratePendingRef = useRef(false)
   const whiteBalance = useRef<WhiteBalanceSnapshot | null>(null)
-
-  useEffect(() => {
-    if (liveRate === undefined || ratePendingRef.current || draftRef.current.AcquisitionFrameRate === undefined) return
-    draftRef.current = { ...draftRef.current, AcquisitionFrameRate: String(liveRate) }
-    setDraft(draftRef.current)
-  }, [liveRate])
 
   useEffect(() => {
     let valid = true
@@ -130,11 +122,6 @@ export function useCameraSettings(cameraId: string, onClose: () => void, liveRat
             details += ` Impossibile verificare i valori attuali: ${message(readError)}`
           }
           if (active.current) reportError(details)
-        } finally {
-          if (changes.AcquisitionFrameRate !== undefined && pending.current.AcquisitionFrameRate === undefined && active.current) {
-            ratePendingRef.current = false
-            setRatePending(false)
-          }
         }
       }
     })()
@@ -152,6 +139,9 @@ export function useCameraSettings(cameraId: string, onClose: () => void, liveRat
 
   function change(name: string, raw: string | boolean) {
     const next = { ...draftRef.current, [name]: raw }
+    if (name === "ExposureAuto" && raw !== "Off") delete next.ExposureTime
+    if (name === "GainAuto" && raw !== "Off") delete next.Gain
+    if (name === "MaxFrameRate" && raw === true) delete next.AcquisitionFrameRate
     draftRef.current = next
     setDraft(next)
     if (REGION.has(name) || !current.current) return
@@ -159,12 +149,9 @@ export function useCameraSettings(cameraId: string, onClose: () => void, liveRat
       const value = typedValue(current.current, name, raw)
       touched.current.add(name)
       pending.current[name] = value
-      if (name === "AcquisitionFrameRate") {
-        ratePendingRef.current = true
-        setRatePending(true)
-      }
       if (name === "ExposureAuto" && value !== "Off") delete pending.current.ExposureTime
       if (name === "GainAuto" && value !== "Off") delete pending.current.Gain
+      if (name === "MaxFrameRate" && value === true) delete pending.current.AcquisitionFrameRate
       const enable = current.current.AcquisitionFrameRateEnable
       if (name === "AcquisitionFrameRate" && enable?.available && enable.type === "boolean" && !enable.value) {
         pending.current.AcquisitionFrameRateEnable = true
@@ -271,5 +258,5 @@ export function useCameraSettings(cameraId: string, onClose: () => void, liveRat
     }
   }
 
-  return { settings, draft, error, warning, busy, restoreFailed, ratePending, change, apply, close, reload: () => setReload((value) => value + 1) }
+  return { settings, draft, error, warning, busy, restoreFailed, change, apply, close, reload: () => setReload((value) => value + 1) }
 }

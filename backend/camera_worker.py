@@ -2,7 +2,7 @@ import logging
 import math
 import time
 
-from backend.camera_settings import CameraRollbackError, CameraSettingsError, FRAME_RATE_LIMIT_WARNING, FRAME_RATE_WARNING, GEOMETRY_FIELDS, REGION_FIELDS, apply_settings, capture_white_balance, describe_feature, describe_settings, limit_frame_rate, normalize_frame_rate, restore_white_balance
+from backend.camera_settings import AUTOMATIC_CONTROLS, CameraRollbackError, CameraSettingsError, FRAME_RATE_LIMIT_WARNING, FRAME_RATE_WARNING, GEOMETRY_FIELDS, REGION_FIELDS, apply_settings, capture_white_balance, describe_feature, describe_settings, limit_frame_rate, manual_midpoint, normalize_frame_rate, restore_white_balance
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +57,7 @@ def discover(sender):
         sender.close()
 
 
-def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use_default_region, modes):
+def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use_default_region, modes, saved_manual):
     device = None
     stream = None
     system = None
@@ -103,18 +103,15 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
             if not math.isclose(detail["value"], maximum, rel_tol=1e-6, abs_tol=1e-6):
                 apply_settings(nodemap, st, {"AcquisitionFrameRate": maximum})
 
-        balance = describe_feature(nodemap, st, "BalanceWhiteAuto")
-        if (not any("BalanceWhiteAuto" in changes for changes in saved_settings)
-                and balance["available"] and balance["type"] == "enum" and "Off" in balance["options"]):
-            try:
-                apply_settings(nodemap, st, {"BalanceWhiteAuto": "Off"})
-            except (st.PyStError, CameraSettingsError):
-                logger.exception("Impossibile disattivare il bilanciamento automatico del bianco")
-                sender.send(("settings_warning", ("balance", "Impossibile disattivare il bilanciamento automatico del bianco.")))
+        automatic_modes = {name: "Continuous" for name in AUTOMATIC_CONTROLS}
+        automatic_modes["GainAuto"] = "Off"
+        saved_gain_mode = any("GainAuto" in changes for changes in saved_settings)
         for changes in saved_settings:
             changes, corrected = normalize_frame_rate(changes)
             rate = changes.get("AcquisitionFrameRate")
-            other_changes = {name: value for name, value in changes.items() if name != "AcquisitionFrameRate"}
+            automatic_modes.update({name: changes[name] for name in AUTOMATIC_CONTROLS if name in changes})
+            other_changes = {name: value for name, value in changes.items()
+                             if name != "AcquisitionFrameRate" and name not in AUTOMATIC_CONTROLS}
             if other_changes:
                 apply_settings(nodemap, st, other_changes, center=modes["CenterRegion"])
             if "AcquisitionFrameRate" in changes:
@@ -133,6 +130,63 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
                 changes["RegionMode"] = "On"
             actual = apply_settings(nodemap, st, changes, center=True)
             sender.send(("default_region", actual))
+        for name, requested in automatic_modes.items():
+            if requested != "Continuous":
+                if name == "GainAuto" and not saved_gain_mode:
+                    try:
+                        feature = describe_feature(nodemap, st, name)
+                        if not feature["available"]:
+                            continue
+                        apply_settings(nodemap, st, {name: "Off"})
+                    except (st.PyStError, CameraSettingsError):
+                        logger.exception("Impossibile attivare il guadagno manuale")
+                        sender.send(("settings_warning", (name, "Impossibile attivare il guadagno manuale.")))
+                    continue
+                apply_settings(nodemap, st, {name: requested})
+                continue
+            try:
+                feature = describe_feature(nodemap, st, name)
+                if (not feature["available"] or feature["type"] != "enum"
+                        or "Continuous" not in feature["options"]
+                        or (feature["value"] != "Continuous" and not feature["writable"])):
+                    message = f"{AUTOMATIC_CONTROLS[name]} non disponibile su questa telecamera."
+                    logger.warning(message)
+                    sender.send(("settings_warning", (name, message)))
+                elif feature["value"] != "Continuous":
+                    apply_settings(nodemap, st, {name: "Continuous"})
+            except (st.PyStError, CameraSettingsError):
+                logger.exception("Impossibile attivare %s", AUTOMATIC_CONTROLS[name])
+                sender.send(("settings_warning", (name, f"Impossibile attivare {AUTOMATIC_CONTROLS[name].lower()}.")))
+        manual_values = dict(saved_manual or {})
+        if saved_manual is not None or not saved_gain_mode:
+            initial = settings_with_modes()
+            manual_names = ("ExposureTime", "Gain", "AcquisitionFrameRate") if saved_manual is not None else ("Gain",)
+            for name in manual_names:
+                if name not in manual_values:
+                    value = manual_midpoint(name, initial[name])
+                    if value is not None:
+                        manual_values[name] = value
+            for mode, name in (("ExposureAuto", "ExposureTime"), ("GainAuto", "Gain")):
+                if name not in manual_names:
+                    continue
+                feature = initial[name]
+                auto = initial[mode]
+                if (name in manual_values and feature["available"] and feature["writable"]
+                        and (not auto["available"] or auto["value"] == "Off")):
+                    apply_settings(nodemap, st, {name: manual_values[name]})
+                elif name == "Gain" and not saved_gain_mode and (not auto["available"] or auto["value"] == "Off"):
+                    if name not in manual_values or not feature["available"] or feature["value"] != manual_values[name]:
+                        message = "Impossibile impostare il guadagno manuale al valore predefinito."
+                        logger.warning(message)
+                        sender.send(("settings_warning", ("GainAuto", message)))
+            if saved_manual is not None and not modes["MaxFrameRate"] and "AcquisitionFrameRate" in manual_values:
+                rate = describe_feature(nodemap, st, "AcquisitionFrameRate")
+                if rate["available"] and rate["writable"]:
+                    requested = manual_values["AcquisitionFrameRate"]
+                    actual = apply_settings(nodemap, st, {"AcquisitionFrameRate": requested})
+                    if requested != actual["AcquisitionFrameRate"]["value"]:
+                        manual_values["AcquisitionFrameRate"] = actual["AcquisitionFrameRate"]["value"]
+                        sender.send(("adjusted_rate", actual))
         max_rate_failed = False
         if modes["MaxFrameRate"]:
             try:
@@ -141,7 +195,7 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
                 logger.exception("Impossibile impostare il frame rate massimo")
                 max_rate_failed = True
                 sender.send(("settings_warning", ("rate", "Impossibile impostare il frame rate massimo.")))
-        sender.send(("initial_settings", settings_with_modes()))
+        sender.send(("initial_settings", {"settings": settings_with_modes(), "manual_values": manual_values}))
         rate = describe_feature(nodemap, st, "AcquisitionFrameRate")
         if rate["available"]:
             changes, corrected = normalize_frame_rate({"AcquisitionFrameRate": rate["value"]})
@@ -280,8 +334,9 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
                         if "MaxFrameRate" in requested_modes:
                             max_rate_failed = False
                             sender.send(("settings_warning", ("rate", None)))
-                        if "BalanceWhiteAuto" in camera_changes:
-                            sender.send(("settings_warning", ("balance", None)))
+                        for name in AUTOMATIC_CONTROLS:
+                            if name in camera_changes:
+                                sender.send(("settings_warning", (name, None)))
                         result = settings_with_modes()
                         response = (True, result)
                     except CameraRollbackError as exc:
@@ -314,13 +369,20 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
                         if actual_exposure.get("available"):
                             manual_exposure = actual_exposure["value"]
                         actual_rate = response[1].get("AcquisitionFrameRate", {})
+                        readings = dict(previous_automatic or {})
                         if actual_rate.get("available") and actual_rate.get("type") in ("integer", "float"):
-                            readings = dict(previous_automatic or {})
                             readings["AcquisitionFrameRate"] = actual_rate["value"]
                             readings["AcquisitionFrameRateMax"] = actual_rate["max"]
-                            if readings != previous_automatic:
-                                sender.send(("automatic", readings))
-                                previous_automatic = readings
+                        for auto_name, value_name in (("ExposureAuto", "ExposureTime"), ("GainAuto", "Gain")):
+                            auto = response[1].get(auto_name, {})
+                            value = response[1].get(value_name, {})
+                            if auto.get("available") and auto.get("value") != "Off" and value.get("available"):
+                                readings[value_name] = value["value"]
+                            else:
+                                readings.pop(value_name, None)
+                        if readings != previous_automatic:
+                            sender.send(("automatic", readings))
+                            previous_automatic = readings
                         if (not corrected and isinstance(requested, (int, float)) and not isinstance(requested, bool)
                                 and math.isfinite(requested) and actual_rate.get("available")
                                 and actual_rate.get("type") in ("integer", "float")

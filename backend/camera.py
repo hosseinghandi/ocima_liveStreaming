@@ -219,7 +219,8 @@ class CameraManager:
                         (lambda actual: self._config.save_default_region(key, actual)) if key else None,
                         (lambda actual: self._config.save_camera_changes(key, {"AcquisitionFrameRate": MIN_PREVIEW_FRAME_RATE}, actual)) if key else None,
                         (lambda actual: self._config.save_camera_defaults(key, actual)) if key else None,
-                        settings, use_default_region, self._config.modes(key), lambda: self._recover(identifier, stream), recovering,
+                        settings, use_default_region, self._config.modes(key), self._config.manual_values(key) if key else None,
+                        lambda: self._recover(identifier, stream), recovering,
                     )
                     stream.start()
                     self._streams[identifier] = stream
@@ -301,11 +302,20 @@ class CameraManager:
                 if stream is None or info is None:
                     raise KeyError(identifier)
                 key = self._camera_key(info)
-            result = stream.command("apply", changes)
+            effective = dict(changes)
+            manual_values = self._config.manual_values(key)
+            for mode, manual, manual_mode in (
+                ("ExposureAuto", "ExposureTime", "Off"),
+                ("GainAuto", "Gain", "Off"),
+                ("MaxFrameRate", "AcquisitionFrameRate", False),
+            ):
+                if mode in changes and changes[mode] == manual_mode and manual in manual_values:
+                    effective.setdefault(manual, manual_values[manual])
+            result = stream.command("apply", effective)
             actual = result["settings"]
             if persist:
                 try:
-                    self._config.save_camera_changes(key, changes, actual)
+                    self._config.save_camera_changes(key, effective, actual)
                 except Exception as exc:
                     logger.exception("Camera settings applied but could not be saved")
                     raise RuntimeError("Impostazioni applicate, ma il salvataggio è fallito.") from exc
