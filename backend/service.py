@@ -143,6 +143,17 @@ def set_camera_settings(camera_id: str, body: CameraSettingsRequest, request: Re
         raise HTTPException(status_code=409, detail=str(exc) if isinstance(exc, (RuntimeError, ValueError)) else "Impossibile applicare le impostazioni della telecamera.") from exc
 
 
+@app.post("/api/cameras/{camera_id}/settings/reset")
+def reset_camera_settings(camera_id: str, request: Request):
+    try:
+        return request.app.state.cameras.reset_settings(camera_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Diretta della telecamera non trovata.")
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.exception("Could not reset camera settings")
+        raise HTTPException(status_code=409, detail=str(exc) if isinstance(exc, (RuntimeError, ValueError)) else "Impossibile ripristinare le impostazioni predefinite.") from exc
+
+
 @app.post("/api/cameras/{camera_id}/settings/preview")
 def preview_camera_settings(camera_id: str, body: CameraSettingsRequest, request: Request):
     try:

@@ -10,7 +10,7 @@ export interface Camera {
   error: string | null
   warning?: string | null
   automatic?: { ExposureTime?: number; Gain?: number; BalanceRatio?: number; BalanceRatioSelector?: string; AcquisitionFrameRate?: number; AcquisitionFrameRateMax?: number }
-  metrics: { width: number; height: number; fps: number } | null
+  metrics: { width: number; height: number; fps: number; mbps: number | null; frames_received: number | null; frames_lost: number | null } | null
 }
 
 export type CameraView = "grid" | "list"

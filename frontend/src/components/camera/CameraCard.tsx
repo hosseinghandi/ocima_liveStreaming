@@ -1,4 +1,4 @@
-import { CircleAlert, Clock3, Expand, Loader2, Monitor, Pause, Play, RotateCw, Settings } from "lucide-react"
+import { Activity, CircleAlert, Clock3, Expand, Loader2, Monitor, Pause, Play, RotateCw, Settings } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader } from "@/components/ui/card"
@@ -34,6 +34,7 @@ export function CameraCard({ camera, startError, busy, onStart, onStop, onExpand
         {camera.metrics && camera.present && camera.state === "running" && (
           <div className="flex flex-wrap gap-x-2 text-xs text-ink-secondary">
             <span className="inline-flex items-center gap-1" title="Fotogrammi acquisiti ed elaborati al secondo"><Clock3 className="size-3" />{camera.metrics.fps} FPS elaborati</span>
+                        {camera.metrics.mbps !== null && <span className="inline-flex items-center gap-1" title="Banda di rete utilizzata dalla telecamera"><Activity className="size-3" />{camera.metrics.mbps.toFixed(1)} Mbps</span>}
           </div>
         )}
         <div className="ml-auto flex items-center gap-1">
@@ -61,7 +62,12 @@ export function CameraCard({ camera, startError, busy, onStart, onStop, onExpand
                   `${camera.metrics.width} × ${camera.metrics.height}`
                 }
               </span>
-
+              {camera.metrics && camera.present && camera.state === "running" && camera.metrics.frames_received !== null && (
+                <>
+                  <p>Fotogrammi ricevuti: {camera.metrics.frames_received}</p>
+                  <p>Fotogrammi persi: {camera.metrics.frames_lost ?? "—"}</p>
+                </>
+              )}
             </div>
           </div>
           <Button variant="ghost" size="icon-sm" aria-label={`Impostazioni ${camera.name}`} disabled={!camera.present || camera.state !== "running"} onClick={() => onSettings(camera.id)}><Settings /></Button>

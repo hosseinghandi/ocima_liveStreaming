@@ -11,6 +11,7 @@ export function Navbar({ state }: { state: ReturnType<typeof useCameras> }) {
   const connected = cameras.filter((camera) => camera.present).length
   const streaming = cameras.filter((camera) => camera.present && camera.state === "running").length
   const hiddenCount = cameras.filter((camera) => camera.present && hidden.includes(camera.id)).length
+  const totalMbps = cameras.reduce((sum, camera) => camera.present && camera.state === "running" ? sum + (camera.metrics?.mbps ?? 0) : sum, 0)
   return (
     <header className="border-b border-white/10 bg-sidebar">
       <nav aria-label="Navigazione principale" className="mx-auto flex min-h-20 max-w-[1800px] flex-wrap items-center gap-4 px-4 py-1 text-white sm:px-8">
@@ -20,7 +21,9 @@ export function Navbar({ state }: { state: ReturnType<typeof useCameras> }) {
           Live Streaming
         </span>
         <span className="text-xs text-sidebar-muted">
-          {`${connected} connesse · ${streaming} in diretta${hiddenCount > 0 ? ` · ${hiddenCount} nascoste` : ""}`}
+          {`${connected} connesse · 
+          ${streaming} in diretta${streaming > 0 ? `  ${hiddenCount > 0 ? `  ${hiddenCount}- nascoste` : ""}
+          ${" - banda totale: " + totalMbps.toFixed(1)}  Mbps ` : ""}`}
         </span>
         </div>
         <div className="ml-auto flex flex-row justify-center items-center gap-1" aria-label="Vista telecamere">

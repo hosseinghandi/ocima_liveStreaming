@@ -1,4 +1,5 @@
-﻿import { Loader2 } from "lucide-react"
+﻿import { useState } from "react"
+import { Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
@@ -113,7 +114,14 @@ function RangeControl({ name, label, feature, value, displayValue, displayMaximu
 export function CameraSettingsDialog({ camera, onClose }: { camera: Camera; onClose: () => void }) {
   const live = camera.present && camera.state === "running"
   const liveRate = live ? camera.automatic?.AcquisitionFrameRate : undefined
-  const { settings, draft, error, warning, busy: saving, restoreFailed, change, apply, close, reload } = useCameraSettings(camera.id, onClose)
+  const { settings, draft, error, warning, busy: saving, restoreFailed, change, apply, reset, close, reload } = useCameraSettings(camera.id, onClose)
+
+  const [confirmingReset, setConfirmingReset] = useState(false)
+
+  function confirmReset() {
+    setConfirmingReset(false)
+    void reset()
+  }
 
   function auto(name: string) {
     return settings ? valueOf(settings, draft, name) : undefined
@@ -208,11 +216,24 @@ export function CameraSettingsDialog({ camera, onClose }: { camera: Camera; onCl
           </div>
           <div className="flex shrink-0 gap-2">
             {restoreFailed && <Button variant="outline" size="sm" disabled={saving} onClick={onClose}>Chiudi comunque</Button>}
+            <Button variant="outline" size="sm" disabled={!settings || saving || !live} onClick={() => setConfirmingReset(true)}>Ripristina predefiniti</Button>
             <Button variant="outline" size="sm" disabled={saving} onClick={() => void close()}>Chiudi</Button>
             <Button size="sm" disabled={!settings || saving || Object.keys(draft).length === 0} onClick={() => void apply()}>{saving ? <><Loader2 className="animate-spin" />Applicazione…</> : "Applica"}</Button>
           </div>
         </footer>
       </DialogContent>
+      <Dialog open={confirmingReset} onOpenChange={setConfirmingReset}>
+        <DialogContent className="w-[min(92vw,26rem)] gap-3 border-border bg-white p-4">
+          <DialogTitle className="text-sm font-semibold">Ripristinare i valori predefiniti?</DialogTitle>
+          <DialogDescription className="text-xs text-muted-foreground">
+            Le impostazioni salvate di {camera.name} verranno sostituite dai valori predefiniti e applicate subito.
+          </DialogDescription>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" size="sm" onClick={() => setConfirmingReset(false)}>Annulla</Button>
+            <Button size="sm" onClick={confirmReset}>Ripristina</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </Dialog>
   )
 }

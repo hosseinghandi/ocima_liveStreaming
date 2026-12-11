@@ -57,6 +57,19 @@ class ConfigStore:
             order.extend(key for key in self._data["order"] if key not in order)
             self._save({**self._data, "order": order})
 
+    def assign_slots(self, keys):
+        with self._lock:
+            new = sorted(key for key in set(keys) if key not in self._data["order"])
+            if not new:
+                return False
+            self._save({**self._data, "order": [*self._data["order"], *new]})
+            return True
+
+    def reset_camera(self, key):
+        with self._lock:
+            cameras = {name: value for name, value in self._data["cameras"].items() if name != key}
+            self._save({**self._data, "cameras": cameras})
+
     def modes(self, key):
         modes = self.camera(key).get("modes", {})
         if not isinstance(modes, dict) or any(not isinstance(modes.get(name, default), bool)

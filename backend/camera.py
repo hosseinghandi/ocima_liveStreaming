@@ -4,7 +4,7 @@ import multiprocessing
 import threading
 
 from backend.camera_stream import CameraStream
-from backend.camera_settings import MIN_PREVIEW_FRAME_RATE, REGION_FIELDS
+from backend.camera_settings import MIN_PREVIEW_FRAME_RATE, REGION_FIELDS, manual_midpoint
 from backend.camera_worker import discover
 
 
@@ -71,6 +71,11 @@ class CameraManager:
                         or any(self._camera_details.get(key) != value for key, value in cameras.items())
                     )
                     self._camera_details.update(cameras)
+                    try:
+                        if self._config.assign_slots(self._layout_key(identifier, info) for identifier, info in cameras.items()):
+                            changed = True
+                    except OSError:
+                        logger.exception("Could not save camera positions")
                     hidden = set(self._config.layout()[1])
                     for identifier in (self._present - present) - self._disabled:
                         self._mark_reconnecting(identifier)
@@ -320,6 +325,33 @@ class CameraManager:
                     logger.exception("Camera settings applied but could not be saved")
                     raise RuntimeError("Impostazioni applicate, ma il salvataggio è fallito.") from exc
             return result
+
+    def reset_settings(self, identifier):
+        with self._lock:
+            info = self._camera_details.get(identifier)
+            if info is None:
+                raise KeyError(identifier)
+            key = self._camera_key(info)
+        current = self.settings(identifier)
+        changes = {"MaxFrameRate": True, "CenterRegion": True}
+        for name in ("ExposureAuto", "BalanceWhiteAuto"):
+            feature = current.get(name, {})
+            if feature.get("available") and feature["type"] == "enum" and "Continuous" in feature["options"]:
+                changes[name] = "Continuous"
+        gain_mode = current.get("GainAuto", {})
+        if gain_mode.get("available") and gain_mode["type"] == "enum" and "Off" in gain_mode["options"]:
+            gain = manual_midpoint("Gain", current.get("Gain", {"available": False}))
+            if gain is not None:
+                changes.update(GainAuto="Off", Gain=gain)
+        for name, size in (("Width", 1920), ("Height", 1080)):
+            feature = current.get(name, {})
+            if feature.get("available") and feature["type"] in ("integer", "float"):
+                changes[name] = min(size, feature["max"])
+        mode = current.get("RegionMode", {})
+        if mode.get("available") and mode["value"] == "Off":
+            changes["RegionMode"] = "On"
+        self._config.reset_camera(key)
+        return self.apply_settings(identifier, changes)
 
     def set_view(self, view):
         self._config.set_view(view)

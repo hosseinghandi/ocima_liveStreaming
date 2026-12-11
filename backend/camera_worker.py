@@ -211,6 +211,14 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
         converter = st.create_converter(st.EStConverterType.PixelFormat)
         converter.destination_pixel_format = st.EStPixelFormatNamingConvention.BGR8
         stream = device.create_datastream()
+        stream_nodemap = stream.port.nodemap
+
+        def stream_statistic(read):
+            try:
+                return read()
+            except (st.PyStError, AttributeError):
+                return None
+
         stream.start_acquisition()
         stream_started = True
         device.acquisition_start()
@@ -418,6 +426,9 @@ def acquire(sender, commands, stop, interface_id, device_id, saved_settings, use
                     sender.send(("metrics", {
                         "width": image.width, "height": image.height,
                         "fps": round(metrics_frames / elapsed, 1),
+                        "mbps": stream_statistic(lambda: round(stream.current_bps * 8 / 1_000_000, 1)),
+                        "frames_received": stream_statistic(lambda: int(stream_nodemap.get_node("StreamDeliveredFrameCount").value)),
+                        "frames_lost": stream_statistic(lambda: int(stream_nodemap.get_node("StreamLostFrameCount").value)),
                     }))
                     metrics_started = time.monotonic()
                     metrics_frames = 0

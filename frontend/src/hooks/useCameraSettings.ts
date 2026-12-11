@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { applySettings, readSettings, readWhiteBalance, restoreWhiteBalance } from "@/services/cameras"
+import { applySettings, readSettings, readWhiteBalance, resetSettings, restoreWhiteBalance } from "@/services/cameras"
 import type { WhiteBalanceSnapshot } from "@/services/cameras"
 import type { CameraChanges, CameraSettings } from "@/types"
 import { useToast } from "@/components/ui/toast"
@@ -211,6 +211,30 @@ export function useCameraSettings(cameraId: string, onClose: () => void) {
     }
   }
 
+  async function reset() {
+    if (!baseline.current || busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setError(null)
+    setRestoreFailed(false)
+    try {
+      await flushPreview()
+      const result = await resetSettings(cameraId)
+      updateSettings(result.settings)
+      baseline.current = result.settings
+      setWarning(result.warning)
+      touched.current.clear()
+      whiteBalance.current = null
+      draftRef.current = {}
+      setDraft({})
+    } catch (reason) {
+      reportError(message(reason))
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }
+
   async function close() {
     if (busyRef.current) return
     if (!baseline.current || touched.current.size === 0) {
@@ -258,5 +282,5 @@ export function useCameraSettings(cameraId: string, onClose: () => void) {
     }
   }
 
-  return { settings, draft, error, warning, busy, restoreFailed, change, apply, close, reload: () => setReload((value) => value + 1) }
+  return { settings, draft, error, warning, busy, restoreFailed, change, apply, reset, close, reload: () => setReload((value) => value + 1) }
 }
